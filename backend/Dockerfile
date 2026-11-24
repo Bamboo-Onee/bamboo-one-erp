@@ -27,5 +27,10 @@ COPY . /app/
 
 EXPOSE 8000
 
-# Execução assíncrona com Uvicorn em múltiplos workers ASGI para produção/paralelismo
-CMD ["uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "4"]
+# Verificação de integridade do container via endpoint /health
+HEALTHCHECK --interval=10s --timeout=5s --retries=10 --start-period=30s \
+    CMD curl -f http://127.0.0.1:8000/health || exit 1
+
+# Execução assíncrona com Uvicorn em 1 worker ASGI
+# (o seed do lifespan roda a cada worker; múltiplos workers causariam corrida na carga inicial)
+CMD ["uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
