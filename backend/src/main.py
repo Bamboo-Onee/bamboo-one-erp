@@ -144,14 +144,23 @@ app = FastAPI(
     redoc_url="/redoc"
 )
 
-# Configuração estrita de CORS parametrizada via settings (OWASP)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origins_list,
-    allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type"],
-)
+# Configuração de CORS parametrizada via settings (OWASP)
+_cors_origins = settings.cors_origins_list
+# Navegadores rejeitam credenciais junto com origem curinga ("*")
+_allow_credentials = _cors_origins != ["*"]
+
+_cors_kwargs = {
+    "allow_origins": _cors_origins,
+    "allow_credentials": _allow_credentials,
+    "allow_methods": ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    "allow_headers": ["*"],
+    "expose_headers": ["Content-Disposition"],
+    "max_age": 600,
+    # Em desenvolvimento aceita localhost, IP de LAN e hostname da máquina em qualquer porta
+    "allow_origin_regex": None if settings.is_production else settings.CORS_ORIGIN_REGEX,
+}
+
+app.add_middleware(CORSMiddleware, **_cors_kwargs)
 
 # Registro de Todos os Roteadores da Aplicação
 app.include_router(auth_router)
@@ -165,6 +174,17 @@ app.include_router(deliveries_router)
 app.include_router(finance_router)
 app.include_router(rh_router)
 app.include_router(ai_router)
+
+
+@app.get("/", tags=["Health"], status_code=status.HTTP_200_OK)
+async def root():
+    """Raiz da API: evita 404 ao abrir o backend no navegador e aponta os atalhos úteis."""
+    return {
+        "service": settings.PROJECT_NAME,
+        "version": settings.VERSION,
+        "docs": "/docs",
+        "health": "/health"
+    }
 
 
 @app.get("/health", tags=["Health"], status_code=status.HTTP_200_OK)

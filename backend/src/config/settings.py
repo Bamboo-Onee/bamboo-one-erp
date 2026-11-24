@@ -42,9 +42,21 @@ class Settings(BaseSettings):
     # CORS
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000"
 
+    # Regex de origens aceitas em desenvolvimento: localhost, 127.0.0.1, 0.0.0.0, IPv6 loopback,
+    # qualquer IP de LAN e hostname da máquina, em qualquer porta.
+    CORS_ORIGIN_REGEX: str = r"^https?://(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|(\d{1,3}\.){3}\d{1,3}|[a-zA-Z0-9-]+)(:\d+)?$"
+
     @property
     def cors_origins_list(self) -> List[str]:
+        # Curinga explícito libera qualquer origem (apenas para cenários de desenvolvimento)
+        if "*" in self.CORS_ORIGINS:
+            return ["*"]
         return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+
+    @property
+    def is_production(self) -> bool:
+        """Indica se a aplicação está rodando em ambiente produtivo."""
+        return self.ENVIRONMENT.lower() == "production"
 
     # Chaves de API para IA (Tool Calling)
     OPENAI_API_KEY: str = ""
