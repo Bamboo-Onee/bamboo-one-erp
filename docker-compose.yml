@@ -1,3 +1,7 @@
+# ==============================================================================
+# BAMBOO ONE ERP - STACK COMPLETA (postgres + backend + frontend)
+# Sobe em qualquer máquina com: docker compose up --build
+# ==============================================================================
 services:
   postgres:
     image: postgres:16-alpine
@@ -16,7 +20,7 @@ services:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-crm_logistico_db}"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
     networks:
       - crm_network
 
@@ -37,6 +41,8 @@ services:
       ALGORITHM: ${ALGORITHM:-HS256}
       ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-60}
       REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-7}
+      # Em dev o acesso pode vir de localhost, 127.0.0.1 ou do IP da LAN:
+      # a lista abaixo é complementada pelo CORS_ORIGIN_REGEX do backend.
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
@@ -55,13 +61,22 @@ services:
     container_name: crm_logistico_frontend
     restart: unless-stopped
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     environment:
-      VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000/api/v1}
+      # Caminho RELATIVO: o dev server do Vite faz proxy de /api para o backend
+      # dentro da rede do Docker. Sem cross-origin, logo sem CORS no navegador.
+      VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/api/v1}
+      API_PROXY_TARGET: ${API_PROXY_TARGET:-http://backend:8000}
+      FRONTEND_PORT: ${FRONTEND_PORT:-5173}
     ports:
       - "${FRONTEND_PORT:-5173}:5173"
     volumes:
       - ./frontend/src:/app/src
+      - ./frontend/index.html:/app/index.html
+      - ./frontend/vite.config.ts:/app/vite.config.ts
+      - ./frontend/tailwind.config.js:/app/tailwind.config.js
+      - ./frontend/postcss.config.js:/app/postcss.config.js
     networks:
       - crm_network
 

@@ -23,7 +23,8 @@ interface AuthUser {
   role: UserRole;
 }
 
-const API_BASE = "http://127.0.0.1:8000/api/v1";
+// Caminho relativo por padrão: o dev server do Vite faz proxy para o backend.
+const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) || "/api/v1";
 
 export default function App() {
   // Autenticação & Sessão
