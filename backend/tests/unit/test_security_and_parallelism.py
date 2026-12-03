@@ -48,14 +48,17 @@ async def test_negative_anonymous_access_blocked_on_all_business_routes_401():
 
 
 @pytest.mark.asyncio
-async def test_negative_privilege_escalation_anonymous_admin_blocked_403():
-    """[NÃO PASSA / BLOQUEADO 403] Bloqueia tentativa anônima de criar conta com role=ADMIN (Mass Assignment)."""
+async def test_negative_privilege_escalation_anonymous_and_non_admin_blocked():
+    """[NÃO PASSA / BLOQUEADO 401 e 403] Bloqueia registro anônimo (401) e por perfil não-ADMIN (403)."""
     await init_db()
     await seed_initial_data()
 
+    vendas_headers = _token_headers("vendas@bamboo.com", "VENDAS")
+    admin_headers = _token_headers("admin@bamboo.com", "ADMIN")
+
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        res = await client.post(
+        res_anon = await client.post(
             "/api/v1/auth/register",
             json={
                 "name": "Invasor Escalada",
@@ -64,8 +67,31 @@ async def test_negative_privilege_escalation_anonymous_admin_blocked_403():
                 "role": "ADMIN",
             },
         )
-        assert res.status_code == 403
-        assert "Escalada de privilégio bloqueada" in res.json()["detail"]
+        assert res_anon.status_code == 401
+
+        res_vendas = await client.post(
+            "/api/v1/auth/register",
+            headers=vendas_headers,
+            json={
+                "name": "Vendas Tentando Registrar",
+                "email": f"vendas_reg_{uuid.uuid4().hex[:6]}@bamboo.com",
+                "password": "senhaForte123",
+                "role": "VENDAS",
+            },
+        )
+        assert res_vendas.status_code == 403
+
+        res_admin = await client.post(
+            "/api/v1/auth/register",
+            headers=admin_headers,
+            json={
+                "name": "Novo Operador Admin",
+                "email": f"novo_op_{uuid.uuid4().hex[:6]}@bamboo.com",
+                "password": "senhaForte123",
+                "role": "LOGISTICA",
+            },
+        )
+        assert res_admin.status_code == 201
 
 
 @pytest.mark.asyncio

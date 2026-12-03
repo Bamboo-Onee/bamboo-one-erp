@@ -25,7 +25,8 @@ class StockMovementCreateDTO(BaseModel):
     product_sku: str
     product_name: str
     warehouse_name: str = "CD Principal"
-    quantity: int = Field(..., gt=0)
+    destination_warehouse: Optional[str] = None
+    quantity: int = Field(...)
     reason: str
     user_name: str = "Operador Estoque"
 
@@ -52,6 +53,32 @@ async def create_stock_movement(
             detail="Tipo de movimentação inválido."
         )
 
+    if dto.movement_type == "Ajuste":
+        if dto.quantity == 0:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Quantidade do ajuste não pode ser zero."
+            )
+    elif dto.quantity <= 0:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Quantidade deve ser maior que zero para este tipo de movimentação."
+        )
+
+    dest_wh = (dto.destination_warehouse or "").strip()
+    src_wh = (dto.warehouse_name or "").strip()
+    if dto.movement_type == "Transferência":
+        if not dest_wh:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Depósito de destino é obrigatório para transferência."
+            )
+        if dest_wh == src_wh:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Depósito de destino deve ser diferente do depósito de origem."
+            )
+
     mov_num = f"MOV-{uuid.uuid4().hex[:6].upper()}"
     delta = dto.quantity if dto.movement_type in {"Entrada", "Ajuste"} else -dto.quantity
 
@@ -75,6 +102,13 @@ async def create_stock_movement(
                     detail="Saldo insuficiente em estoque para esta operação."
                 )
 
+        if dto.movement_type == "Ajuste" and delta < 0:
+            if not balance or balance.quantity_available + delta < 0:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Saldo insuficiente em estoque para ajuste negativo."
+                )
+
         if not balance:
             balance = StockBalanceORM(
                 product_sku=dto.product_sku,
@@ -90,6 +124,34 @@ async def create_stock_movement(
                 .where(StockBalanceORM.id == balance.id)
                 .values(quantity_available=StockBalanceORM.quantity_available + delta)
             )
+
+        if dto.movement_type == "Transferência":
+            dest_stmt = (
+                select(StockBalanceORM)
+                .where(
+                    StockBalanceORM.product_sku == dto.product_sku,
+                    StockBalanceORM.warehouse_name == dest_wh
+                )
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            dest_res = await session.execute(dest_stmt)
+            dest_balance = dest_res.scalar_one_or_none()
+            if not dest_balance:
+                dest_balance = StockBalanceORM(
+                    product_sku=dto.product_sku,
+                    product_name=dto.product_name,
+                    warehouse_name=dest_wh,
+                    quantity_available=dto.quantity,
+                    quantity_reserved=0
+                )
+                session.add(dest_balance)
+            else:
+                await session.execute(
+                    update(StockBalanceORM)
+                    .where(StockBalanceORM.id == dest_balance.id)
+                    .values(quantity_available=StockBalanceORM.quantity_available + dto.quantity)
+                )
 
         mov = StockMovementORM(
             movement_number=mov_num,

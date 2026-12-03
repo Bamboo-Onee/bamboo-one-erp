@@ -1,3 +1,5 @@
+> **Nota de Atualização (03/12/2026):** Este relatório registra o baseline histórico da auditoria inicial (15 testes). Para os resultados atualizados da entrega final — **42 testes passando** e **77% de cobertura**, além de benchmark, checklist T12 e evidências visuais — consulte [`docs/RELATORIO_TESTES.md`](RELATORIO_TESTES.md).
+
 # 📋 RELATÓRIO DE AUDITORIA TÉCNICA
 ## LIVRO OFICIAL DE ENGENHARIA E ARQUITETURA DO BAMBOO ONE
 

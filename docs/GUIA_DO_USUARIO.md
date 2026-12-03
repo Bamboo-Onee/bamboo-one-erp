@@ -35,14 +35,17 @@ Sistema integrado de gestão do Grupo Bamboo: cadastros, compras, importações,
 | Admin | admin@bamboo.com | admin123 |
 | Logística | logistica@bamboo.com | logistica123 |
 | Vendas | vendas@bamboo.com | vendas123 |
+| Compras | compras@bamboo.com | compras123 |
+| Financeiro | financeiro@bamboo.com | financeiro123 |
 
 A sessão dura **60 minutos**. Depois disso, entre de novo. Para sair, clique em **Sair ➔** no canto superior direito.
 
-> Não existem usuários de demonstração para os perfis **Compras** e **Financeiro**. Eles precisam ser criados pela API (`POST /api/v1/auth/register`) — ver seção 6.
+> Novos usuários só podem ser cadastrados pelo perfil **Admin** (`POST /api/v1/auth/register`).
 
 ## 3. A tela principal
 
 - **Menu lateral:** Visão geral · Cadastros mestres · Compras · Importações · Estoque · Comercial · Produção & Entregas · Otimizador de Carga 3D · Financeiro · RH · Relatórios & Auditoria. O número entre parênteses é a quantidade de registros.
+- **Busca global no topo:** digite SKU, nome, nº de documento, BL ou cliente para filtrar em tempo real produtos, clientes, compras, importações, vendas e entregas (exibe até 8 resultados; clicar leva direto ao módulo).
 - **Topo:** seu nome, seu perfil (selo colorido) e o botão **Sair**.
 - **Assistente (botão flutuante, canto inferior):** abre o *Assistente Logístico Bamboo*.
 - **Mensagens:** ao salvar, aparece um aviso verde de confirmação. Em caso de erro, uma janela explica o motivo.
@@ -52,11 +55,11 @@ A sessão dura **60 minutos**. Depois disso, entre de novo. Para sair, clique em
 
 ### 4.1 Visão geral
 
-Cartões com: pedidos de compra abertos, importações em trânsito, saldo a receber previsto e colaboradores ativos. Atalhos levam ao otimizador 3D, ao cadastro de produto e à emissão de pedido de venda (conforme o perfil).
+Cartões com: pedidos de compra abertos, importações em trânsito, saldo a receber previsto e colaboradores ativos. Atalhos levam ao otimizador 3D, ao cadastro de produto e à emissão de pedido de venda (conforme o perfil). A tabela **Atenção Operacional & Cargas** exibe automaticamente as 5 operações reais mais recentes (vendas, importações e entregas) ainda em andamento.
 
 ### 4.2 Cadastros mestres
 
-Três abas: **Produtos**, **Clientes** e **Veículos & Frotas**. Escolha a aba e clique no botão **+ Novo…** do canto direito.
+Três abas: **Produtos**, **Clientes** e **Veículos & Frotas**. Escolha a aba e clique no botão **+ Novo…** do canto direito (ex.: **+ Novo Produto** fica visível para `ADMIN`, `COMPRAS`, `LOGISTICA` e `VENDAS`).
 
 | Cadastro | Campos obrigatórios | Observações |
 | --- | --- | --- |
@@ -68,44 +71,43 @@ Três abas: **Produtos**, **Clientes** e **Veículos & Frotas**. Escolha a aba e
 
 ### 4.3 Compras nacionais
 
-Clique em **+ Novo Pedido de Compra** e informe fornecedor, SKU, nome do item, quantidade e preço unitário. Clique em **Emitir Pedido**. A lista mostra nº do PO, fornecedor, valor total e status.
+Clique em **+ Novo Pedido de Compra** e informe fornecedor, SKU, nome do item, quantidade e preço unitário. Clique em **Emitir Pedido**. Ao criar a compra, o sistema gera automaticamente um título **Contas a Pagar** no módulo Financeiro. Perfis autorizados (`COMPRAS`, `ADMIN`) podem alterar o status pela própria tabela (`Aberto`, `Aprovado`, `Recebido`, `Cancelado`); ao marcar como **Recebido**, o estoque do SKU é creditado automaticamente no depósito `CD Principal`.
 
 ### 4.4 Importações
 
-Clique em **+ Nova Importação** e informe fornecedor internacional e nº do BL (obrigatórios); opcionalmente container, portos de origem/destino, ETA, total em USD e custo final em R$ (*landed cost*). Clique em **Salvar Importação**.
+Clique em **+ Nova Importação** (`COMPRAS`, `LOGISTICA`, `ADMIN`) e informe fornecedor internacional e nº do BL (obrigatórios); opcionalmente container, portos de origem/destino, ETA, total em USD e custo final em R$ (*landed cost*). Clique em **Salvar Importação**. O status (`Em trânsito`, `No porto`, `Desembaraçado`, `Recebido`) pode ser atualizado diretamente na tabela pelos perfis autorizados.
 
 ### 4.5 Estoque
 
 Mostra o saldo por SKU e depósito: disponível, reservado e total físico.
 
-Para movimentar, clique em **+ Registrar Movimentação**, escolha o tipo, informe depósito, SKU, quantidade e motivo, e clique em **Gravar Movimentação**.
+Para movimentar (`LOGISTICA`, `ADMIN`), clique em **+ Registrar Movimentação**, escolha o tipo, informe depósito, SKU, quantidade e motivo, e clique em **Gravar Movimentação**.
 
 | Tipo | Efeito no saldo disponível |
 | --- | --- |
 | Entrada | Soma a quantidade |
-| Ajuste | Soma a quantidade (não serve para reduzir) |
+| Ajuste | Soma ou subtrai a quantidade (aceita valores negativos, bloqueado se deixar saldo `< 0`) |
 | Saída | Subtrai — bloqueado se não houver saldo |
-| Transferência | Subtrai do depósito informado — não credita outro depósito |
+| Transferência | Debita do depósito de origem e credita no **Depósito destino** na mesma transação |
 
 ### 4.6 Comercial & Vendas
 
-Clique em **+ Novo Pedido de Venda**, informe cliente, representante, SKU, quantidade e preço, e clique em **Confirmar Venda**.
+Clique em **+ Novo Pedido de Venda**, informe cliente, representante, SKU, quantidade e preço, e clique em **Confirmar Venda**. A venda valida e reserva o estoque disponível do SKU e gera automaticamente o título **Contas a Receber** no Financeiro. O status (`Em separação`, `Expedido`, `Entregue`, `Cancelado`) pode ser alterado na tabela por `VENDAS`/`ADMIN` — cancelar uma venda estorna a reserva de estoque e cancela o título financeiro.
 
 ### 4.7 Produção & Entregas (romaneios)
 
-Clique em **+ Nova Entrega** e informe cliente, cidade de destino, total de volumes, placa (opcional) e status (Carga pronta, Em rota, Entregue, Pendente). Clique em **Gravar Romaneio**.
+Clique em **+ Nova Entrega** e informe cliente, cidade de destino, total de volumes, placa (opcional) e status (`Pendente`, `Carga pronta`, `Em rota`, `Entregue`). Clique em **Gravar Romaneio**. O status pode ser atualizado diretamente na tabela por `LOGISTICA`/`ADMIN`.
 
 ### 4.8 Otimizador de Carga 3D
 
 1. Escolha o veículo: **Truck Baú** (8,20 × 2,45 × 2,60 m, 14 t), **Toco Urbano** (6,20 × 2,40 × 2,45 m, 8,5 t) ou **Carreta LS** (13,50 × 2,48 × 2,75 m, 28 t).
-2. Clique em **✦ Calcular Melhor Plano Matemático**.
-3. Leia o resultado: ocupação volumétrica (%), peso utilizado, volumes alocados e alertas (por exemplo, itens que não couberam).
-
-> Nesta versão a lista de volumes é fixa (24 Caixa Master A, 8 Pallet B, 12 Volume Frágil). Ainda não dá para escolher outros produtos ou quantidades pela tela.
+2. Monte a carga selecionando as quantidades dos **produtos cadastrados** (ou clique em **Usar carga de exemplo**). Se nenhum item tiver quantidade `> 0`, o cálculo fica desabilitado.
+3. Clique em **✦ Calcular Melhor Plano Matemático** para simular o veículo selecionado, ou em **Comparar frota (paralelo)** para rodar todos os veículos em paralelo + benchmark.
+4. Leia o resultado: ocupação volumétrica (%), peso utilizado, volumes alocados, alertas, recomendação do melhor veículo e o card **Sequencial × Paralelo × Ganho**.
 
 ### 4.9 Financeiro
 
-Cartões: **Total a Pagar**, **Total a Receber** e **Saldo Projetado**. Abaixo, a lista de títulos.
+Cartões: **Total a Pagar**, **Total a Receber** e **Saldo Projetado** (calculado apenas sobre títulos em aberto). Abaixo, a lista de títulos, com seletor de status (`Pendente`, `Pago`, `Recebido`, `Cancelado`) para `FINANCEIRO`/`ADMIN`.
 
 Para lançar, clique em **+ Novo Lançamento**, escolha *Conta a Pagar* ou *Conta a Receber*, informe descrição, entidade, valor, categoria e vencimento (dd/mm/aaaa). Clique em **Salvar Título**.
 
@@ -115,11 +117,17 @@ Só Admin. Clique em **+ Novo Funcionário**, informe nome, CPF, cargo, departam
 
 ### 4.11 Relatórios & Auditoria
 
-Por enquanto é uma página informativa (DRE consolidado, acuracidade de inventário, ocupação de frota). Ainda não gera relatórios.
+Permite baixar relatórios reais em **CSV** (formatados em UTF-8 com BOM e separador `;` para abertura direta no Excel), exibindo apenas os botões permitidos ao seu perfil:
+- **Estoque** (`/reports/stock.csv` — `LOGISTICA`, `COMPRAS`, `VENDAS`, `ADMIN`)
+- **Financeiro** (`/reports/finance.csv` — `FINANCEIRO`, `ADMIN`)
+- **Vendas** (`/reports/sales.csv` — `VENDAS`, `FINANCEIRO`, `ADMIN`)
+- **Frota** (`/reports/fleet.csv` — `LOGISTICA`, `ADMIN`)
 
-### 4.12 Assistente Logístico
+Também exibe o cartão com o resultado do último benchmark executado no Otimizador 3D.
 
-Abra pelo botão flutuante, digite a pergunta ou use as sugestões (*"Quantas caixas padrão cabem no baú do Truck?"*, *"Simular carga no Toco Urbano"*). Perguntas com palavras como *caixa, cabe, caminhão, baú, toco, carreta, otimizar* disparam o cálculo de carga 3D. Ainda não usa um modelo de IA de verdade: as respostas seguem regras fixas.
+### 4.12 Assistente Logístico (Gemini + Fallback)
+
+Abra pelo botão flutuante e digite sua pergunta (ex.: *"Quantas caixas cabem na carreta?"*, *"Compare a frota"*, *"Como está o estoque?"*, *"Qual o resumo financeiro?"*). Quando `GEMINI_API_KEY` está configurada, o assistente utiliza o **Google Gemini** com *Tool Calling* real e exibe o selo **Gemini**; caso contrário (ou em falha de rede), ativa o fallback determinístico por regras com selo **Regras**. Consultas financeiras respeitam o perfil do usuário (restrito a `ADMIN` e `FINANCEIRO`).
 
 ## 5. O que cada perfil pode fazer
 
@@ -127,17 +135,18 @@ O Admin pode tudo. Para os demais (✅ cria · 👁️ só consulta · — sem a
 
 | Módulo | Logística | Vendas | Compras | Financeiro |
 | --- | --- | --- | --- | --- |
-| Produtos | ✅ | 👁️ | ✅ | 👁️ |
+| Produtos | ✅ | ✅ | ✅ | 👁️ |
 | Clientes | 👁️ | ✅ | 👁️ | ✅ |
 | Veículos | ✅ | 👁️ | 👁️ | 👁️ |
 | Compras | 👁️ | — | ✅ | 👁️ |
-| Importações | ✅ (pela API) | — | ✅ | 👁️ |
+| Importações | ✅ | — | ✅ | 👁️ |
 | Estoque | ✅ | 👁️ | 👁️ | — |
 | Vendas | 👁️ | ✅ | — | 👁️ |
 | Entregas | ✅ | 👁️ | — | — |
 | Otimizador 3D | ✅ | — | — | — |
 | Financeiro | — | — | — | ✅ |
 | RH | — | — | — | — |
+| Relatórios CSV | Estoque, Frota | Estoque, Vendas | Estoque | Financeiro, Vendas |
 | Excluir cadastros | — | — | — | — |
 
 ## 6. Problemas comuns
@@ -151,17 +160,6 @@ O Admin pode tudo. Para os demais (✅ cria · 👁️ só consulta · — sem a
 | "Falha na comunicação com o servidor" | A API não está rodando. Abra http://localhost:8000/health; se não responder, reinicie pelo `start_all.bat`. |
 | Erro de Docker ao montar imagens | O projeto está no OneDrive; o `start_all.bat` já desliga o BuildKit para contornar isso. Se persistir, mova a pasta para fora do OneDrive. |
 
-**Criar usuário Compras ou Financeiro:** em http://localhost:8000/docs, abra `POST /api/v1/auth/register`, clique em *Try it out* e envie nome, e-mail, senha e `role` (`COMPRAS` ou `FINANCEIRO`).
+## 7. Recomendações para Produção
 
-## 7. Pontos encontrados na verificação
-
-Itens observados no código que afetam o uso (para a equipe de desenvolvimento):
-
-1. **Cadastro aberto de usuários:** `POST /auth/register` aceita qualquer pessoa sem login para os perfis não-Admin — qualquer um pode se criar como FINANCEIRO. Recomendo exigir Admin.
-2. **Botão sem permissão real:** em Estoque, o perfil Compras vê **+ Registrar Movimentação**, mas a API recusa (só Logística). Em Importações, Logística pode criar pela API mas o botão não aparece. Em Produtos, Vendas pode criar pela API mas o botão não aparece.
-3. **Integrações prometidas e ausentes:** as telas dizem que vendas reservam estoque e geram contas a receber, e que compras alimentam estoque/financeiro, mas as rotas de vendas e compras não fazem isso. Os números não se conversam sozinhos.
-4. **Sem edição:** nenhum registro pode ser alterado (só criar e, nos cadastros, excluir). Status de PO, importação e entrega não mudam pela tela.
-5. **Telas estáticas:** a busca do topo não funciona; a tabela *Atenção Operacional* da Visão geral é fixa; Relatórios não gera nada; o Otimizador usa carga fixa.
-6. **Estoque:** *Ajuste* só soma e *Transferência* não credita o depósito de destino.
-7. **Senhas e chave padrão** estão no `.env.example`/`docker-compose.yml` e no README — trocar antes de qualquer uso real.
-8. **Documentação divergente:** o README diz que `start_all.bat` abre duas janelas (backend/frontend locais), mas o script hoje sobe Docker; e o `.env.example` usa porta 5432 na `DATABASE_URL` enquanto o Postgres do compose fica na 5434 no host.
+1. **Senhas e chaves padrão:** troque `SECRET_KEY`, `POSTGRES_PASSWORD` e configure `ENVIRONMENT=production` no `.env` antes de qualquer deploy em produção (em produção, os usuários de demonstração não são criados). Nunca versione `GEMINI_API_KEY` no repositório.

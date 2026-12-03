@@ -1,10 +1,10 @@
 """Roteadores FastAPI para Produção & Expedição / Entregas."""
 
-from typing import List, Optional
+from typing import List, Literal, Optional
 from datetime import datetime
 import uuid
 from pydantic import BaseModel, Field
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -46,6 +46,38 @@ async def create_delivery(
         status=dto.status
     )
     session.add(deliv)
+    await session.commit()
+    await session.refresh(deliv)
+    return DeliveryResponseDTO(
+        id=deliv.id,
+        delivery_number=deliv.delivery_number,
+        customer_name=deliv.customer_name,
+        destination_city=deliv.destination_city,
+        total_volumes=deliv.total_volumes,
+        vehicle_plate=deliv.vehicle_plate,
+        status=deliv.status,
+        created_at=deliv.created_at
+    )
+
+
+class DeliveryStatusUpdateDTO(BaseModel):
+    status: Literal["Pendente", "Carga pronta", "Em rota", "Entregue"]
+
+
+@router.patch("/{delivery_id}/status", response_model=DeliveryResponseDTO)
+async def update_delivery_status(
+    delivery_id: int,
+    dto: DeliveryStatusUpdateDTO,
+    session: AsyncSession = Depends(get_db_session),
+    _: UserORM = Depends(require_roles(["LOGISTICA"]))
+):
+    stmt = select(DeliveryORM).where(DeliveryORM.id == delivery_id)
+    res = await session.execute(stmt)
+    deliv = res.scalar_one_or_none()
+    if not deliv:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Entrega não encontrada.")
+
+    deliv.status = dto.status
     await session.commit()
     await session.refresh(deliv)
     return DeliveryResponseDTO(

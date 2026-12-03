@@ -46,37 +46,41 @@ async def test_auth_login_privilege_escalation_block_and_rbac():
         vendas_email = f"vendas_{unique_id}@bamboo.com"
         hacker_email = f"hacker_{unique_id}@bamboo.com"
 
-        # 1. [CASO NEGATIVO - NÃO PASSA] Tentativa anônima de escalada de privilégio registrando-se como ADMIN -> 403
-        res_escalation = await client.post("/api/v1/auth/register", json={
+        # 1. [CASO NEGATIVO - NÃO PASSA] Tentativa anônima de registro (sem token) -> 401
+        res_anon = await client.post("/api/v1/auth/register", json={
             "name": "Atacante Externo",
             "email": hacker_email,
             "password": "senhaHacker123",
             "role": "ADMIN"
         })
-        assert res_escalation.status_code == 403
-        assert "Escalada de privilégio bloqueada" in res_escalation.json()["detail"]
+        assert res_anon.status_code == 401
 
-        # 2. [CASO NEGATIVO - NÃO PASSA] Tentativa de registro com papel (role) inexistente -> 400
-        res_invalid_role = await client.post("/api/v1/auth/register", json={
-            "name": "Role Inválida",
-            "email": hacker_email,
-            "password": "senhaHacker123",
-            "role": "SUPER_ROOT"
-        })
-        assert res_invalid_role.status_code == 400
-
-        # 3. [CASO POSITIVO - PASSA] Login do ADMIN master do seed para autorizar criação de novo ADMIN
+        # 2. [CASO POSITIVO - PASSA] Login do ADMIN master do seed para autorizar criação de usuários
         res_master_login = await client.post("/api/v1/auth/login", json={
             "email": "admin@bamboo.com",
             "password": "admin123"
         })
         assert res_master_login.status_code == 200
         master_token = res_master_login.json()["access_token"]
+        master_headers = {"Authorization": f"Bearer {master_token}"}
+
+        # 3. [CASO NEGATIVO - NÃO PASSA] Tentativa de registro com papel (role) inexistente -> 400
+        res_invalid_role = await client.post(
+            "/api/v1/auth/register",
+            headers=master_headers,
+            json={
+                "name": "Role Inválida",
+                "email": hacker_email,
+                "password": "senhaHacker123",
+                "role": "SUPER_ROOT"
+            }
+        )
+        assert res_invalid_role.status_code == 400
 
         # 4. [CASO POSITIVO - PASSA] ADMIN autenticado registra novo usuário ADMIN -> 201
         res_reg = await client.post(
             "/api/v1/auth/register",
-            headers={"Authorization": f"Bearer {master_token}"},
+            headers=master_headers,
             json={
                 "name": "Administrador Teste",
                 "email": admin_email,
@@ -87,21 +91,29 @@ async def test_auth_login_privilege_escalation_block_and_rbac():
         assert res_reg.status_code == 201
 
         # 5. [CASO NEGATIVO - NÃO PASSA] E-mail duplicado no registro -> 400
-        res_dup = await client.post("/api/v1/auth/register", json={
-            "name": "Duplicado",
-            "email": admin_email,
-            "password": "senhaAdmin123",
-            "role": "VENDAS"
-        })
+        res_dup = await client.post(
+            "/api/v1/auth/register",
+            headers=master_headers,
+            json={
+                "name": "Duplicado",
+                "email": admin_email,
+                "password": "senhaAdmin123",
+                "role": "VENDAS"
+            }
+        )
         assert res_dup.status_code == 400
 
-        # 6. [CASO POSITIVO - PASSA] Auto-registro de usuário operacional VENDAS -> 201
-        res_reg_v = await client.post("/api/v1/auth/register", json={
-            "name": "Vendedor Teste",
-            "email": vendas_email,
-            "password": "senhaVendas123",
-            "role": "VENDAS"
-        })
+        # 6. [CASO POSITIVO - PASSA] ADMIN registra usuário operacional VENDAS -> 201
+        res_reg_v = await client.post(
+            "/api/v1/auth/register",
+            headers=master_headers,
+            json={
+                "name": "Vendedor Teste",
+                "email": vendas_email,
+                "password": "senhaVendas123",
+                "role": "VENDAS"
+            }
+        )
         assert res_reg_v.status_code == 201
 
         # 7. [CASO NEGATIVO - NÃO PASSA] Login com senha errada -> 401
