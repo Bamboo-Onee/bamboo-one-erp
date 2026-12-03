@@ -99,7 +99,11 @@ async def benchmark_parallelism(
 
     pool = PackingService.get_process_pool()
     workers = getattr(pool, "_max_workers", min(os.cpu_count() or 2, 4))
-    await asyncio.gather(*(PackingService.calculate_packing_async(*a) for a in tasks_args[:workers]))
+    # Aquecimento real: garante que TODOS os processos do pool existam (sleep distribui 1 tarefa por processo)
+    # e que cada um ja tenha importado o motor de cubagem antes da medicao.
+    loop = asyncio.get_running_loop()
+    await asyncio.gather(*(loop.run_in_executor(pool, time.sleep, 0.2) for _ in range(workers)))
+    await asyncio.gather(*(PackingService.calculate_packing_async(*a) for a in (tasks_args * 2)[: workers * 2]))
 
     def _run_sequential() -> None:
         for args in tasks_args:
