@@ -1,11 +1,15 @@
 """Roteadores FastAPI para o Módulo Logístico e Otimizador de Carga 3D."""
 
+import asyncio
+import os
+import time
 from typing import List, Dict, Any
 from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, status
 
 from src.core.models import UserORM
 from src.modules.auth.presentation.routes.auth_routes import require_roles
+from src.modules.logistics.domain.services.accelerator import BACKEND
 from src.modules.logistics.domain.services.packing_service import PackingService
 
 router = APIRouter(prefix="/api/v1/logistics", tags=["Logística & Otimizador 3D"])
@@ -33,6 +37,18 @@ class FleetParallelSimulationRequest(BaseModel):
     items: List[CargoItemInput] = Field(..., min_length=1, max_length=50)
 
 
+def _default_benchmark_items() -> List[CargoItemInput]:
+    return [
+        CargoItemInput(name="Caixa Master A", quantity=8, length_m=1.2, width_m=0.8, height_m=0.7, weight_kg=120.0),
+        CargoItemInput(name="Pallet B", quantity=4, length_m=1.0, width_m=1.0, height_m=1.2, weight_kg=250.0),
+    ]
+
+
+class BenchmarkRequest(BaseModel):
+    items: List[CargoItemInput] = Field(default_factory=_default_benchmark_items, min_length=1, max_length=50)
+    repeticoes: int = Field(default=2, ge=1, le=10)
+
+
 @router.post("/pack-simulation", status_code=status.HTTP_200_OK)
 async def simulate_packing(
     req: PackSimulationRequest,
@@ -58,3 +74,48 @@ async def simulate_fleet_parallel(
     """Executa simulação paralela multi-core em toda a frota de caminhões e recomenda o melhor veículo."""
     items_dicts = [item.model_dump() for item in req.items]
     return await PackingService.calculate_fleet_parallel_async(items_dicts)
+
+
+@router.post("/benchmark", status_code=status.HTTP_200_OK)
+async def benchmark_parallelism(
+    req: BenchmarkRequest,
+    current_user: UserORM = Depends(require_roles(["LOGISTICA", "ADMIN"])),
+) -> Dict[str, Any]:
+    """Executa benchmark comparando cubagem 3D sequencial vs paralela na frota."""
+    items_dicts = [item.model_dump() for item in req.items]
+    fleet = PackingService.DEFAULT_FLEET_VEHICLES
+    tasks_args = [
+        (
+            v["truck_name"],
+            v["truck_length"],
+            v["truck_width"],
+            v["truck_height"],
+            v["truck_max_weight_kg"],
+            items_dicts,
+        )
+        for _ in range(req.repeticoes)
+        for v in fleet
+    ]
+
+    seq_start = time.perf_counter()
+    for args in tasks_args:
+        PackingService.calculate_packing(*args)
+    seq_elapsed = max(time.perf_counter() - seq_start, 1e-6)
+
+    par_start = time.perf_counter()
+    await asyncio.gather(*(PackingService.calculate_packing_async(*args) for args in tasks_args))
+    par_elapsed = max(time.perf_counter() - par_start, 1e-6)
+
+    pool = PackingService.get_process_pool()
+    workers = getattr(pool, "_max_workers", min(os.cpu_count() or 2, 4))
+    speedup = max(round(seq_elapsed / par_elapsed, 4), 0.0001)
+
+    return {
+        "sequential_s": round(seq_elapsed, 4),
+        "parallel_s": round(par_elapsed, 4),
+        "speedup": speedup,
+        "workers": workers,
+        "cpu_count": os.cpu_count() or 1,
+        "simulations": len(tasks_args),
+        "engine": BACKEND,
+    }
