@@ -163,36 +163,16 @@ async def login(dto: UserLoginDTO, session: AsyncSession = Depends(get_db_sessio
 @router.post("/register", response_model=UserResponseDTO, status_code=status.HTTP_201_CREATED)
 async def register(
     dto: UserRegisterDTO,
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security_scheme),
+    _: UserORM = Depends(require_roles(["ADMIN"])),
     session: AsyncSession = Depends(get_db_session)
 ):
-    """Cadastra um novo usuário corporativo no sistema com validação de e-mail único e proteção contra escalada de privilégio."""
+    """Cadastra um novo usuário corporativo no sistema (Restrito a Administradores)."""
     role_upper = dto.role.strip().upper()
     if role_upper not in VALID_ROLES:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Papel (role) inválido."
         )
-
-    if role_upper == "ADMIN":
-        admin_stmt = select(UserORM).where(UserORM.role == "ADMIN")
-        admin_res = await session.execute(admin_stmt)
-        existing_admin = admin_res.scalars().first()
-        if existing_admin is not None:
-            is_authorized_admin = False
-            if credentials and credentials.credentials:
-                payload = decode_access_token(credentials.credentials)
-                if payload and "sub" in payload:
-                    caller_stmt = select(UserORM).where(UserORM.email == payload.get("sub"))
-                    caller_res = await session.execute(caller_stmt)
-                    caller = caller_res.scalar_one_or_none()
-                    if caller and caller.is_active and (caller.role or "").upper() == "ADMIN":
-                        is_authorized_admin = True
-            if not is_authorized_admin:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Escalada de privilégio bloqueada: apenas um ADMIN autenticado pode registrar outro ADMIN."
-                )
 
     email_clean = dto.email.strip().lower()
     stmt = select(UserORM).where(UserORM.email == email_clean)
