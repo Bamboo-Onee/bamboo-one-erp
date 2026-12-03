@@ -208,6 +208,19 @@ Validado em `http://127.0.0.1:5173` conectado ao backend FastAPI (`http://127.0.
 - **Assistente IA:** respostas exibindo selo **Regras** (ou **Gemini** quando `GEMINI_API_KEY` configurada) respeitando o perfil autenticado.
 - **Relatórios CSV:** download autenticado dos arquivos `.csv` conforme as permissões do perfil.
 
+#### Roteiro E2E Docker Compose Completo (03/12/2026 — `docker compose down -v && docker compose up -d`)
+
+| Item do Roteiro (C6) | Resultado | Observação |
+| :--- | :---: | :--- |
+| 1. Login com os 5 perfis (`ADMIN`, `LOGISTICA`, `VENDAS`, `COMPRAS`, `FINANCEIRO`) | ✅ OK | Tokens JWT emitidos via `POST /api/v1/auth/login` |
+| 2. Admin: criar produto, cliente, veículo e excluir veículo | ✅ OK | CRUD completo + `DELETE` 204 |
+| 3. Compras: criar compra → título `PAGAR` → status `Recebido` → estoque sobe | ✅ OK | Saldo em `CD Principal` atualizado para `10` |
+| 4. Vendas: criar venda → reserva estoque + `RECEBER` → `Cancelado` estorna | ✅ OK | `available: 6 / reserved: 4` → estorno `10 / 0` |
+| 5. Logística: Ajuste `-2`, Transferência `CD Recife`, entrega, Otimizador 3D e Comparar frota | ✅ OK | Benchmark Docker: `0.9156 s` seq / `0.3084 s` par / `2.9685×` (`15` simulações) |
+| 6. Financeiro: marcar título `Pago` e atualizar `/finance/summary` | ✅ OK | Total pendente atualizado |
+| 7. Assistente IA (`POST /api/v1/ai/chat`) | ✅ OK | Resposta com campo `engine` (`regras` sem chave externa no container; `gemini` validado em testes) |
+| 8. Relatórios: baixar os 4 CSVs (`stock`, `finance`, `sales`, `fleet`) | ✅ OK | Todos retornaram HTTP 200 com BOM UTF-8 e separador `;` |
+
 ---
 
 ## 6. Evidências Visuais (`docs/evidencias/`)
