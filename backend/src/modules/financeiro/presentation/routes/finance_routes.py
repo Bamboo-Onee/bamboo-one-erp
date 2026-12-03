@@ -1,7 +1,7 @@
 """Roteadores FastAPI para o Módulo Financeiro (Contas a Pagar e Contas a Receber)."""
 
 import asyncio
-from typing import List, Optional
+from typing import List, Literal, Optional
 from datetime import datetime
 from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -123,6 +123,39 @@ async def list_financial_entries(
     ]
 
 
+class FinancialStatusUpdateDTO(BaseModel):
+    status: Literal["Pendente", "Pago", "Recebido", "Cancelado"]
+
+
+@router.patch("/{entry_id}/status", response_model=FinancialEntryResponseDTO)
+async def update_financial_status(
+    entry_id: int,
+    dto: FinancialStatusUpdateDTO,
+    session: AsyncSession = Depends(get_db_session),
+    _: UserORM = Depends(require_roles(["FINANCEIRO"]))
+):
+    stmt = select(FinancialEntryORM).where(FinancialEntryORM.id == entry_id)
+    res = await session.execute(stmt)
+    entry = res.scalar_one_or_none()
+    if not entry:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Lançamento financeiro não encontrado.")
+
+    entry.status = dto.status
+    await session.commit()
+    await session.refresh(entry)
+    return FinancialEntryResponseDTO(
+        id=entry.id,
+        entry_type=entry.entry_type,
+        description=entry.description,
+        entity_name=entry.entity_name,
+        category=entry.category,
+        amount=entry.amount,
+        due_date=entry.due_date,
+        status=entry.status,
+        created_at=entry.created_at
+    )
+
+
 @router.get("/summary", response_model=FinancialSummaryDTO)
 async def get_financial_summary(
     session: AsyncSession = Depends(get_db_session),
@@ -131,7 +164,7 @@ async def get_financial_summary(
     stmt = select(
         func.coalesce(func.sum(case((FinancialEntryORM.entry_type == "PAGAR", FinancialEntryORM.amount), else_=0.0)), 0.0),
         func.coalesce(func.sum(case((FinancialEntryORM.entry_type == "RECEBER", FinancialEntryORM.amount), else_=0.0)), 0.0),
-    )
+    ).where(FinancialEntryORM.status == "Pendente")
     res = await session.execute(stmt)
     row = res.one()
     payable = float(row[0] or 0.0)

@@ -1,10 +1,10 @@
 """Roteadores FastAPI para o Módulo de Importações Internacionais."""
 
-from typing import List, Optional
+from typing import List, Literal, Optional
 from datetime import datetime
 import uuid
 from pydantic import BaseModel
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -53,6 +53,42 @@ async def create_import_process(
         landed_cost_brl=dto.landed_cost_brl
     )
     session.add(imp)
+    await session.commit()
+    await session.refresh(imp)
+    return ImportProcessResponseDTO(
+        id=imp.id,
+        process_number=imp.process_number,
+        supplier_name=imp.supplier_name,
+        bl_number=imp.bl_number,
+        container_number=imp.container_number,
+        origin_port=imp.origin_port,
+        destination_port=imp.destination_port,
+        status=imp.status,
+        eta=imp.eta,
+        total_usd=imp.total_usd,
+        landed_cost_brl=imp.landed_cost_brl,
+        created_at=imp.created_at
+    )
+
+
+class ImportStatusUpdateDTO(BaseModel):
+    status: Literal["Em trânsito", "No porto", "Desembaraçado", "Recebido"]
+
+
+@router.patch("/{import_id}/status", response_model=ImportProcessResponseDTO)
+async def update_import_status(
+    import_id: int,
+    dto: ImportStatusUpdateDTO,
+    session: AsyncSession = Depends(get_db_session),
+    _: UserORM = Depends(require_roles(["COMPRAS", "LOGISTICA"]))
+):
+    stmt = select(ImportProcessORM).where(ImportProcessORM.id == import_id)
+    res = await session.execute(stmt)
+    imp = res.scalar_one_or_none()
+    if not imp:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Processo de importação não encontrado.")
+
+    imp.status = dto.status
     await session.commit()
     await session.refresh(imp)
     return ImportProcessResponseDTO(
