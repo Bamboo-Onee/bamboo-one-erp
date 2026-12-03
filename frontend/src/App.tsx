@@ -78,7 +78,7 @@ export default function App() {
   const [newVehicle, setNewVehicle] = useState({ plate: '', model: 'Truck Baú', body_type: 'Baú Fechado', length_m: 8.2, width_m: 2.45, height_m: 2.6, max_payload_kg: 14000.0 });
   const [newPurchase, setNewPurchase] = useState({ supplier_name: '', product_name: 'Caixa Master A', product_sku: 'BAM-0082', quantity: 10, unit_price: 120.0 });
   const [newImport, setNewImport] = useState({ supplier_name: 'Bamboo Trade Asia Ltd', bl_number: 'BL-CNSHA-2026-88', container_number: 'MSCU-90214-5', origin_port: 'Shanghai (CNSHA)', destination_port: 'Santos (BRSSZ)', eta: '28/09/2026', total_usd: 35000.0, landed_cost_brl: 198000.0 });
-  const [newStockMov, setNewStockMov] = useState({ movement_type: 'Entrada', product_sku: 'BAM-0082', product_name: 'Caixa Master A', warehouse_name: 'CD Principal', quantity: 25, reason: 'Recebimento de Lote de Compra' });
+  const [newStockMov, setNewStockMov] = useState({ movement_type: 'Entrada', product_sku: 'BAM-0082', product_name: 'Caixa Master A', warehouse_name: 'CD Principal', destination_warehouse: '', quantity: 25, reason: 'Recebimento de Lote de Compra' });
   const [newSale, setNewSale] = useState({ customer_name: '', representative_name: 'Vendas Diretas', product_name: 'Caixa Master A', product_sku: 'BAM-0082', quantity: 5, unit_price: 250.0 });
   const [newDelivery, setNewDelivery] = useState({ customer_name: '', destination_city: 'Recife / PE', total_volumes: 20, vehicle_plate: 'BRA-2E19', status: 'Carga pronta' });
   const [newFinance, setNewFinance] = useState({ entry_type: 'PAGAR', description: 'Frete Operacional Interestadual', entity_name: 'Transportadora Líder', category: 'Logística', amount: 4800.0, due_date: '15/10/2026', status: 'Pendente' });
@@ -88,13 +88,29 @@ export default function App() {
   const [isAiOpen, setIsAiOpen] = useState(false);
   const [aiPrompt, setAiPrompt] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
-  const [aiMessages, setAiMessages] = useState<{ sender: 'user' | 'agent'; text: string }[]>([
+  const [aiMessages, setAiMessages] = useState<{ sender: 'user' | 'agent'; text: string; engine?: 'gemini' | 'regras' }[]>([
     { sender: 'agent', text: 'Olá! Sou o Assistente de Inteligência Logística do Grupo Bamboo. Posso calcular a cubagem do caminhão, simular empacotamento 3D ou consultar dados operacionais. Como posso ajudar?' }
   ]);
+
+  // Busca global no topo
+  const [searchTerm, setSearchTerm] = useState('');
 
   // Otimizador de Carga 3D
   const [truckType, setTruckType] = useState<'truck' | 'toco' | 'carreta'>('truck');
   const [calcLoading, setCalcLoading] = useState(false);
+  const [fleetLoading, setFleetLoading] = useState(false);
+  const [optimizerQuantities, setOptimizerQuantities] = useState<Record<number, number>>({});
+  const [exampleExtraItems, setExampleExtraItems] = useState<any[]>([]);
+  const [fleetResult, setFleetResult] = useState<any>(null);
+  const [lastBenchmark, setLastBenchmark] = useState<{
+    sequential_s: number;
+    parallel_s: number;
+    speedup: number;
+    workers: number;
+    cpu_count: number;
+    simulations: number;
+    engine: string;
+  } | null>(null);
   const [calcResult, setCalcResult] = useState<any>({
     truck_name: 'Truck Baú',
     status: 'Pronto para simulação',
@@ -104,7 +120,7 @@ export default function App() {
     fitted_weight_kg: 10400,
     max_payload_kg: 14000,
     total_items_allocated: '44/44',
-    alert_message: '✓ Clique em "Calcular Melhor Plano Matemático" para invocar o motor py3dbp.'
+    alert_message: '✓ Selecione os produtos ou use a carga de exemplo e clique em calcular.'
   });
 
   // Headers com autenticação JWT
@@ -310,6 +326,36 @@ export default function App() {
     }
   };
 
+  // Atualização de status (T7) com refresh de estoque/financeiro quando aplicável
+  const handleStatusChange = async (endpoint: string, newStatus: string) => {
+    try {
+      const res = await fetch(`${API_BASE}${endpoint}`, {
+        method: 'PATCH',
+        headers: authHeaders(),
+        body: JSON.stringify({ status: newStatus })
+      });
+      if (res.ok) {
+        setToastMessage(`Status atualizado para "${newStatus}"!`);
+        setTimeout(() => setToastMessage(null), 3000);
+        await refreshModule(endpoint);
+        if ((endpoint.includes('/purchases') || endpoint.includes('/sales')) && hasRole('LOGISTICA', 'VENDAS', 'COMPRAS')) {
+          await fetchResource('/stock/balances', setStockBalances);
+        }
+        if (endpoint.includes('/sales') && hasRole('FINANCEIRO')) {
+          await Promise.allSettled([
+            fetchResource('/finance', setFinancialEntries),
+            fetchResource('/finance/summary', setFinancialSummary)
+          ]);
+        }
+      } else {
+        const err = await res.json().catch(() => ({}));
+        alert(err.detail || "Erro ao atualizar status.");
+      }
+    } catch (e) {
+      alert("Falha na comunicação com o servidor.");
+    }
+  };
+
   // Chat com AI Agent
   const handleSendAiMessage = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -328,7 +374,7 @@ export default function App() {
       });
       if (res.ok) {
         const data = await res.json();
-        setAiMessages(prev => [...prev, { sender: 'agent', text: data.reply }]);
+        setAiMessages(prev => [...prev, { sender: 'agent', text: data.reply, engine: data.engine }]);
       }
     } catch (err) {
       setAiMessages(prev => [...prev, { sender: 'agent', text: "Erro ao conectar com o serviço de IA." }]);
@@ -337,20 +383,61 @@ export default function App() {
     }
   };
 
+  // Itens selecionados no Otimizador 3D editável
+  const selectedOptimizerItems = [
+    ...products
+      .filter(p => (optimizerQuantities[p.id] || 0) > 0)
+      .map(p => ({
+        name: p.name,
+        quantity: optimizerQuantities[p.id],
+        length_m: Number(p.length_m),
+        width_m: Number(p.width_m),
+        height_m: Number(p.height_m),
+        weight_kg: Number(p.weight_kg)
+      })),
+    ...exampleExtraItems.filter(it => it.quantity > 0)
+  ];
+  const totalOptimizerQty = selectedOptimizerItems.reduce((acc, it) => acc + it.quantity, 0);
+
+  const handleUseExampleCargo = () => {
+    const exampleSpecs = [
+      { sku: 'BAM-0082', name: 'Caixa Master A', quantity: 24, length_m: 1.2, width_m: 0.8, height_m: 0.7, weight_kg: 185.0 },
+      { sku: 'BAM-0154', name: 'Pallet B', quantity: 8, length_m: 1.0, width_m: 1.0, height_m: 1.45, weight_kg: 410.0 },
+      { sku: 'BAM-0221', name: 'Volume Frágil', quantity: 12, length_m: 0.7, width_m: 0.55, height_m: 0.6, weight_kg: 76.0 }
+    ];
+    const nextQty: Record<number, number> = {};
+    const extras: any[] = [];
+
+    for (const ex of exampleSpecs) {
+      const found = products.find(p => p.sku === ex.sku || p.name === ex.name);
+      if (found) {
+        nextQty[found.id] = ex.quantity;
+      } else {
+        extras.push({
+          name: ex.name,
+          quantity: ex.quantity,
+          length_m: ex.length_m,
+          width_m: ex.width_m,
+          height_m: ex.height_m,
+          weight_kg: ex.weight_kg
+        });
+      }
+    }
+    setOptimizerQuantities(nextQty);
+    setExampleExtraItems(extras);
+  };
+
   // Cálculo de 3D Packing
   const handleCalculatePacking = async () => {
+    if (selectedOptimizerItems.length === 0) return;
     setCalcLoading(true);
-    let payload = {
+    const payload = {
       truck_name: 'Truck Baú',
       truck_length: 8.2,
       truck_width: 2.45,
       truck_height: 2.6,
       truck_max_weight_kg: 14000.0,
-      items: [
-        { name: "Caixa Master A", quantity: 24, length_m: 1.2, width_m: 0.8, height_m: 0.7, weight_kg: 185.0 },
-        { name: "Pallet B", quantity: 8, length_m: 1.0, width_m: 1.0, height_m: 1.45, weight_kg: 410.0 },
-        { name: "Volume Frágil", quantity: 12, length_m: 0.7, width_m: 0.55, height_m: 0.6, weight_kg: 76.0 }
-      ]
+      items: selectedOptimizerItems
     };
     if (truckType === 'toco') {
       payload.truck_name = 'Toco';
@@ -379,6 +466,167 @@ export default function App() {
       setCalcLoading(false);
     }
   };
+
+  // Comparação paralela de frota + Benchmark
+  const handleCompareFleet = async () => {
+    if (selectedOptimizerItems.length === 0) return;
+    setFleetLoading(true);
+    try {
+      const [fleetRes, benchRes] = await Promise.all([
+        fetch(`${API_BASE}/logistics/pack-fleet-parallel`, {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({ items: selectedOptimizerItems })
+        }),
+        fetch(`${API_BASE}/logistics/benchmark`, {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({ items: selectedOptimizerItems, repeticoes: 5 })
+        })
+      ]);
+
+      if (fleetRes.ok) {
+        setFleetResult(await fleetRes.json());
+      } else {
+        const err = await fleetRes.json().catch(() => ({}));
+        alert(err.detail || 'Erro ao comparar frota em paralelo.');
+      }
+
+      if (benchRes.ok) {
+        setLastBenchmark(await benchRes.json());
+      }
+    } catch (e) {
+      console.error(e);
+      alert('Falha na comunicação ao comparar frota.');
+    } finally {
+      setFleetLoading(false);
+    }
+  };
+
+  // Download autenticado de relatórios CSV (T10)
+  const handleDownloadReport = async (endpoint: string, filename: string) => {
+    try {
+      const res = await fetch(`${API_BASE}${endpoint}`, {
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert(err.detail || 'Sem permissão ou erro ao gerar relatório.');
+        return;
+      }
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+      setToastMessage(`Relatório ${filename} baixado com sucesso!`);
+      setTimeout(() => setToastMessage(null), 3000);
+    } catch (e) {
+      alert('Falha na comunicação ao baixar relatório.');
+    }
+  };
+
+  // Resultados locais da busca global (T9)
+  const searchResults = (() => {
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return [];
+    const results: { label: string; sub: string; module: string; page: PageId; cadTab?: 'produtos' | 'clientes' | 'veiculos' }[] = [];
+
+    for (const p of products) {
+      if (
+        (p.sku || '').toLowerCase().includes(q) ||
+        (p.name || '').toLowerCase().includes(q)
+      ) {
+        results.push({ label: `${p.sku} • ${p.name}`, sub: `Produto • R$ ${p.price}`, module: 'Produtos', page: 'cadastros', cadTab: 'produtos' });
+      }
+    }
+    for (const c of customers) {
+      if (
+        (c.name || '').toLowerCase().includes(q) ||
+        (c.document || '').toLowerCase().includes(q)
+      ) {
+        results.push({ label: c.name, sub: `Cliente • ${c.document || ''}`, module: 'Clientes', page: 'cadastros', cadTab: 'clientes' });
+      }
+    }
+    for (const po of purchases) {
+      if (
+        (po.po_number || '').toLowerCase().includes(q) ||
+        (po.supplier_name || '').toLowerCase().includes(q)
+      ) {
+        results.push({ label: `${po.po_number} • ${po.supplier_name}`, sub: `Compra • ${po.status}`, module: 'Compras', page: 'compras' });
+      }
+    }
+    for (const imp of imports) {
+      if (
+        (imp.process_number || '').toLowerCase().includes(q) ||
+        (imp.bl_number || '').toLowerCase().includes(q) ||
+        (imp.supplier_name || '').toLowerCase().includes(q)
+      ) {
+        results.push({ label: `${imp.process_number} • ${imp.bl_number}`, sub: `Importação • ${imp.supplier_name}`, module: 'Importações', page: 'importacoes' });
+      }
+    }
+    for (const so of salesOrders) {
+      if (
+        (so.order_number || '').toLowerCase().includes(q) ||
+        (so.customer_name || '').toLowerCase().includes(q)
+      ) {
+        results.push({ label: `${so.order_number} • ${so.customer_name}`, sub: `Venda • ${so.status}`, module: 'Comercial', page: 'vendas' });
+      }
+    }
+    for (const d of deliveries) {
+      if (
+        (d.delivery_number || '').toLowerCase().includes(q) ||
+        (d.customer_name || '').toLowerCase().includes(q) ||
+        (d.destination_city || '').toLowerCase().includes(q)
+      ) {
+        results.push({ label: `${d.delivery_number} • ${d.customer_name}`, sub: `Entrega • ${d.destination_city}`, module: 'Entregas', page: 'entregas' });
+      }
+    }
+    return results.slice(0, 8);
+  })();
+
+  // Operações recentes em andamento para a Visão Geral (T9)
+  const recentOperations = [
+    ...salesOrders
+      .filter(so => !['Entregue', 'Recebido', 'Cancelado'].includes(so.status))
+      .map(so => ({
+        key: `sale-${so.id}`,
+        id: so.id || 0,
+        doc: so.order_number,
+        entity: so.customer_name,
+        module: 'Comercial',
+        status: so.status,
+        page: 'vendas' as PageId
+      })),
+    ...imports
+      .filter(imp => !['Entregue', 'Recebido', 'Cancelado'].includes(imp.status))
+      .map(imp => ({
+        key: `imp-${imp.id}`,
+        id: imp.id || 0,
+        doc: imp.process_number,
+        entity: imp.origin_port || imp.supplier_name,
+        module: 'Importação',
+        status: imp.status,
+        page: 'importacoes' as PageId
+      })),
+    ...deliveries
+      .filter(d => !['Entregue', 'Recebido', 'Cancelado'].includes(d.status))
+      .map(d => ({
+        key: `del-${d.id}`,
+        id: d.id || 0,
+        doc: d.delivery_number,
+        entity: `${d.customer_name} • ${d.destination_city}`,
+        module: 'Expedição',
+        status: d.status,
+        page: 'entregas' as PageId
+      }))
+  ]
+    .sort((a, b) => b.id - a.id)
+    .slice(0, 5);
 
   // Banner amigável de restrição RBAC quando o perfil não possui acesso ao módulo
   const renderRbacNotice = (moduleName: string, allowedRolesLabel: string) => (
@@ -476,6 +724,20 @@ export default function App() {
                 <b className="block text-[11px] text-amber-900">💼 Vendas</b>
                 <span className="text-[9px] text-amber-700">Comercial</span>
               </button>
+              <button 
+                onClick={() => handleLogin(undefined, 'compras@bamboo.com', 'compras123')}
+                className="p-2 border border-sky-200 hover:border-sky-400 bg-sky-50/50 hover:bg-sky-100/50 rounded-lg text-left transition-colors cursor-pointer"
+              >
+                <b className="block text-[11px] text-sky-900">🛒 Compras</b>
+                <span className="text-[9px] text-sky-700">PO & Import.</span>
+              </button>
+              <button 
+                onClick={() => handleLogin(undefined, 'financeiro@bamboo.com', 'financeiro123')}
+                className="p-2 border border-emerald-200 hover:border-emerald-400 bg-emerald-50/50 hover:bg-emerald-100/50 rounded-lg text-left transition-colors cursor-pointer col-span-2 sm:col-span-1"
+              >
+                <b className="block text-[11px] text-emerald-900">💰 Financeiro</b>
+                <span className="text-[9px] text-emerald-700">AP/AR & Caixa</span>
+              </button>
             </div>
           </div>
         </div>
@@ -564,7 +826,41 @@ export default function App() {
         <header className="h-[68px] bg-white border-b border-[#dce5e8] flex items-center justify-between px-7 sticky top-0 z-10">
           <div className="w-[min(460px,45vw)] relative">
             <span className="absolute left-3 top-2.5 text-[#7f8c93]">⌕</span>
-            <input type="text" placeholder="Buscar produto, pedido, fornecedor, BL, cliente..." className="w-full pl-9 pr-3.5 py-2 border border-[#dce5e8] rounded-lg bg-[#f8fafb] text-sm focus:outline-none focus:border-[#1e7a8c]" />
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Buscar produto, pedido, fornecedor, BL, cliente..."
+              className="w-full pl-9 pr-3.5 py-2 border border-[#dce5e8] rounded-lg bg-[#f8fafb] text-sm focus:outline-none focus:border-[#1e7a8c]"
+            />
+            {searchTerm.trim() !== '' && (
+              <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-[#dce5e8] rounded-xl shadow-xl z-50 max-h-80 overflow-y-auto divide-y divide-[#edf2f3]">
+                {searchResults.length === 0 ? (
+                  <div className="p-3 text-xs text-slate-500 text-center">Nenhum resultado</div>
+                ) : (
+                  searchResults.map((item, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => {
+                        setActivePage(item.page);
+                        if (item.cadTab) setActiveCadTab(item.cadTab);
+                        setSearchTerm('');
+                      }}
+                      className="w-full text-left px-3.5 py-2.5 hover:bg-[#eef7f8] flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-[#102b3a] truncate">{item.label}</div>
+                        <div className="text-[11px] text-[#72818a] truncate">{item.sub}</div>
+                      </div>
+                      <span className="text-[10px] font-bold bg-slate-100 text-[#1e7a8c] px-2 py-0.5 rounded-full shrink-0">
+                        {item.module}
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
           </div>
 
           {/* PERFIL DO USUÁRIO COM BADGE RBAC E LOGOUT */}
@@ -656,24 +952,29 @@ export default function App() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#edf2f3]">
-                      <tr className="hover:bg-slate-50">
-                        <td className="py-2.5 px-2 font-bold text-[#1e7a8c]">VEN-2026-0081</td>
-                        <td className="py-2.5 px-2">Cliente Atlântico Ltda</td>
-                        <td className="py-2.5 px-2 text-[#72818a]">Comercial</td>
-                        <td className="py-2.5 px-2"><span className="bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full text-[10px] font-bold">Em separação</span></td>
-                      </tr>
-                      <tr className="hover:bg-slate-50">
-                        <td className="py-2.5 px-2 font-bold text-[#1e7a8c]">IMP-2026-041</td>
-                        <td className="py-2.5 px-2">Shanghai Port (CNSHA)</td>
-                        <td className="py-2.5 px-2 text-[#72818a]">Importação</td>
-                        <td className="py-2.5 px-2"><span className="bg-sky-100 text-sky-800 px-2 py-0.5 rounded-full text-[10px] font-bold">Em trânsito</span></td>
-                      </tr>
-                      <tr className="hover:bg-slate-50">
-                        <td className="py-2.5 px-2 font-bold text-[#1e7a8c]">ENT-00618</td>
-                        <td className="py-2.5 px-2">Recife / PE • 44 vol</td>
-                        <td className="py-2.5 px-2 text-[#72818a]">Expedição</td>
-                        <td className="py-2.5 px-2"><span className="bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full text-[10px] font-bold">Carga pronta</span></td>
-                      </tr>
+                      {recentOperations.map(op => (
+                        <tr
+                          key={op.key}
+                          onClick={() => setActivePage(op.page)}
+                          className="hover:bg-slate-50 cursor-pointer"
+                        >
+                          <td className="py-2.5 px-2 font-bold text-[#1e7a8c]">{op.doc}</td>
+                          <td className="py-2.5 px-2">{op.entity}</td>
+                          <td className="py-2.5 px-2 text-[#72818a]">{op.module}</td>
+                          <td className="py-2.5 px-2">
+                            <span className="bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full text-[10px] font-bold">
+                              {op.status}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                      {recentOperations.length === 0 && (
+                        <tr>
+                          <td colSpan={4} className="py-6 text-center text-slate-400">
+                            Nenhuma operação em andamento no momento.
+                          </td>
+                        </tr>
+                      )}
                     </tbody>
                   </table>
                 </div>
@@ -691,7 +992,7 @@ export default function App() {
                       </div>
                       <span className="text-[#1e7a8c] font-bold">➔</span>
                     </button>
-                    {hasRole('COMPRAS', 'LOGISTICA') && (
+                    {hasRole('COMPRAS', 'LOGISTICA', 'VENDAS') && (
                       <button 
                         onClick={() => { setActivePage('cadastros'); setActiveCadTab('produtos'); setShowProductModal(true); }}
                         className="w-full text-left p-2.5 border border-[#dce5e8] rounded-lg bg-[#fbfcfc] hover:bg-slate-100 flex items-center justify-between transition-colors cursor-pointer"
@@ -774,7 +1075,22 @@ export default function App() {
                           <td className="py-3 px-2 font-bold text-[#1e7a8c]">{p.po_number}</td>
                           <td className="py-3 px-2 font-medium">{p.supplier_name}</td>
                           <td className="py-3 px-2 font-bold text-[#2e9e83]">R$ {p.total_amount ? p.total_amount.toLocaleString('pt-BR', {minimumFractionDigits: 2}) : '0,00'}</td>
-                          <td className="py-3 px-2"><span className="bg-[#e8f4ef] text-[#27755f] px-2.5 py-1 rounded-full text-xs font-bold">{p.status}</span></td>
+                          <td className="py-3 px-2">
+                            {hasRole('COMPRAS') ? (
+                              <select
+                                value={p.status}
+                                onChange={(e) => handleStatusChange(`/purchases/${p.id}/status`, e.target.value)}
+                                className="border border-[#dce5e8] bg-[#e8f4ef] text-[#27755f] px-2 py-1 rounded-lg text-xs font-bold cursor-pointer"
+                              >
+                                <option value="Aberto">Aberto</option>
+                                <option value="Aprovado">Aprovado</option>
+                                <option value="Recebido">Recebido</option>
+                                <option value="Cancelado">Cancelado</option>
+                              </select>
+                            ) : (
+                              <span className="bg-[#e8f4ef] text-[#27755f] px-2.5 py-1 rounded-full text-xs font-bold">{p.status}</span>
+                            )}
+                          </td>
                         </tr>
                       ))}
                       {purchases.length === 0 && (
@@ -795,7 +1111,7 @@ export default function App() {
                   <h1 className="text-2xl font-black">Importações Internacionais & Landed Cost</h1>
                   <div className="text-xs text-[#72818a] mt-1">Acompanhamento aduaneiro, BL, containers, cronograma ETA e rateio de custos</div>
                 </div>
-                {hasRole('COMPRAS') && (
+                {hasRole('COMPRAS', 'LOGISTICA') && (
                   <button onClick={() => setShowImportModal(true)} className="bg-[#1e7a8c] hover:bg-[#176270] text-white font-bold text-xs px-4 py-2.5 rounded-lg shadow-sm cursor-pointer">
                     + Nova Importação
                   </button>
@@ -828,7 +1144,22 @@ export default function App() {
                           <td className="py-3 px-2 font-bold">{i.eta}</td>
                           <td className="py-3 px-2 font-medium">US$ {i.total_usd ? i.total_usd.toLocaleString('en-US') : '0'}</td>
                           <td className="py-3 px-2 font-bold text-[#2e9e83]">R$ {i.landed_cost_brl ? i.landed_cost_brl.toLocaleString('pt-BR') : '0'}</td>
-                          <td className="py-3 px-2"><span className="bg-[#fff1df] text-[#9b641f] px-2.5 py-1 rounded-full text-xs font-bold">{i.status}</span></td>
+                          <td className="py-3 px-2">
+                            {hasRole('COMPRAS', 'LOGISTICA') ? (
+                              <select
+                                value={i.status}
+                                onChange={(e) => handleStatusChange(`/imports/${i.id}/status`, e.target.value)}
+                                className="border border-[#dce5e8] bg-[#fff1df] text-[#9b641f] px-2 py-1 rounded-lg text-xs font-bold cursor-pointer"
+                              >
+                                <option value="Em trânsito">Em trânsito</option>
+                                <option value="No porto">No porto</option>
+                                <option value="Desembaraçado">Desembaraçado</option>
+                                <option value="Recebido">Recebido</option>
+                              </select>
+                            ) : (
+                              <span className="bg-[#fff1df] text-[#9b641f] px-2.5 py-1 rounded-full text-xs font-bold">{i.status}</span>
+                            )}
+                          </td>
                         </tr>
                       ))}
                       {imports.length === 0 && (
@@ -849,7 +1180,7 @@ export default function App() {
                   <h1 className="text-2xl font-black">Estoque & Rastreabilidade Transacional</h1>
                   <div className="text-xs text-[#72818a] mt-1">Saldos por depósito, quantidades disponíveis e reservadas para expedição</div>
                 </div>
-                {hasRole('LOGISTICA', 'COMPRAS') && (
+                {hasRole('LOGISTICA') && (
                   <button onClick={() => setShowStockModal(true)} className="bg-[#1e7a8c] hover:bg-[#176270] text-white font-bold text-xs px-4 py-2.5 rounded-lg shadow-sm cursor-pointer">
                     + Registrar Movimentação
                   </button>
@@ -926,7 +1257,22 @@ export default function App() {
                           <td className="py-3 px-3 font-semibold">{so.customer_name}</td>
                           <td className="py-3 px-3 text-[#72818a]">{so.representative_name}</td>
                           <td className="py-3 px-3 font-black text-[#2e9e83]">R$ {so.total_amount ? so.total_amount.toLocaleString('pt-BR', {minimumFractionDigits: 2}) : '0,00'}</td>
-                          <td className="py-3 px-3"><span className="bg-[#e8f4ef] text-[#27755f] px-2.5 py-1 rounded-full text-xs font-bold">{so.status}</span></td>
+                          <td className="py-3 px-3">
+                            {hasRole('VENDAS') ? (
+                              <select
+                                value={so.status}
+                                onChange={(e) => handleStatusChange(`/sales/${so.id}/status`, e.target.value)}
+                                className="border border-[#dce5e8] bg-[#e8f4ef] text-[#27755f] px-2 py-1 rounded-lg text-xs font-bold cursor-pointer"
+                              >
+                                <option value="Em separação">Em separação</option>
+                                <option value="Expedido">Expedido</option>
+                                <option value="Entregue">Entregue</option>
+                                <option value="Cancelado">Cancelado</option>
+                              </select>
+                            ) : (
+                              <span className="bg-[#e8f4ef] text-[#27755f] px-2.5 py-1 rounded-full text-xs font-bold">{so.status}</span>
+                            )}
+                          </td>
                         </tr>
                       ))}
                       {salesOrders.length === 0 && (
@@ -976,7 +1322,22 @@ export default function App() {
                           <td className="py-3 px-3 text-[#72818a]">{d.destination_city}</td>
                           <td className="py-3 px-3 font-bold">{d.total_volumes} volumes</td>
                           <td className="py-3 px-3 font-mono text-slate-600">{d.vehicle_plate || '—'}</td>
-                          <td className="py-3 px-3"><span className="bg-[#e8f4ef] text-[#27755f] px-2.5 py-1 rounded-full text-xs font-bold">{d.status}</span></td>
+                          <td className="py-3 px-3">
+                            {hasRole('LOGISTICA') ? (
+                              <select
+                                value={d.status}
+                                onChange={(e) => handleStatusChange(`/deliveries/${d.id}/status`, e.target.value)}
+                                className="border border-[#dce5e8] bg-[#e8f4ef] text-[#27755f] px-2 py-1 rounded-lg text-xs font-bold cursor-pointer"
+                              >
+                                <option value="Pendente">Pendente</option>
+                                <option value="Carga pronta">Carga pronta</option>
+                                <option value="Em rota">Em rota</option>
+                                <option value="Entregue">Entregue</option>
+                              </select>
+                            ) : (
+                              <span className="bg-[#e8f4ef] text-[#27755f] px-2.5 py-1 rounded-full text-xs font-bold">{d.status}</span>
+                            )}
+                          </td>
                         </tr>
                       ))}
                       {deliveries.length === 0 && (
@@ -1014,24 +1375,85 @@ export default function App() {
                     </select>
                   </div>
                   <div className="mt-3 pt-3 border-t border-[#dce5e8]">
-                    <div className="text-xs font-bold mb-2">Volumes a Alocar</div>
-                    <div className="space-y-2">
-                      <div className="flex justify-between items-center p-2.5 border border-[#dce5e8] rounded-lg bg-[#fbfcfc]">
-                        <div><b className="text-xs block">BAM-0082 • Caixa Master A</b><small className="text-[10px] text-[#72818a] block">24 un • 1,20 × 0,80 × 0,70 m • 185 kg</small></div>
-                        <span className="bg-[#e8f4ef] text-[#27755f] font-black text-xs px-2 py-0.5 rounded-full">24</span>
-                      </div>
-                      <div className="flex justify-between items-center p-2.5 border border-[#dce5e8] rounded-lg bg-[#fbfcfc]">
-                        <div><b className="text-xs block">BAM-0154 • Pallet B</b><small className="text-[10px] text-[#72818a] block">8 un • 1,00 × 1,00 × 1,45 m • 410 kg</small></div>
-                        <span className="bg-[#e6f2f5] text-[#277088] font-black text-xs px-2 py-0.5 rounded-full">8</span>
-                      </div>
-                      <div className="flex justify-between items-center p-2.5 border border-[#dce5e8] rounded-lg bg-[#fbfcfc]">
-                        <div><b className="text-xs block">BAM-0221 • Volume Frágil</b><small className="text-[10px] text-[#72818a] block">12 un • 0,70 × 0,55 × 0,60 m • 76 kg</small></div>
-                        <span className="bg-[#fff1df] text-[#9b641f] font-black text-xs px-2 py-0.5 rounded-full">12</span>
-                      </div>
+                    <div className="flex items-center justify-between mb-2">
+                      <div className="text-xs font-bold">Volumes a Alocar ({totalOptimizerQty} un)</div>
+                      <button
+                        type="button"
+                        onClick={handleUseExampleCargo}
+                        className="text-[11px] font-bold text-[#1e7a8c] hover:text-[#176270] bg-[#eef7f8] hover:bg-[#e2f2f4] px-2.5 py-1 rounded-md border border-[#1e7a8c]/30 cursor-pointer"
+                      >
+                        Usar carga de exemplo
+                      </button>
+                    </div>
+                    <div className="space-y-2 max-h-[260px] overflow-y-auto pr-1">
+                      {products.map(p => (
+                        <div key={p.id} className="flex justify-between items-center gap-2 p-2.5 border border-[#dce5e8] rounded-lg bg-[#fbfcfc]">
+                          <div className="min-w-0">
+                            <b className="text-xs block truncate">{p.sku} • {p.name}</b>
+                            <small className="text-[10px] text-[#72818a] block">
+                              {Number(p.length_m).toFixed(2)} × {Number(p.width_m).toFixed(2)} × {Number(p.height_m).toFixed(2)} m • {p.weight_kg} kg
+                            </small>
+                          </div>
+                          <input
+                            type="number"
+                            min={0}
+                            max={500}
+                            value={optimizerQuantities[p.id] ?? 0}
+                            onChange={(e) => {
+                              const val = Math.max(0, parseInt(e.target.value, 10) || 0);
+                              setOptimizerQuantities(prev => ({ ...prev, [p.id]: val }));
+                            }}
+                            className="w-16 border border-slate-300 rounded-md px-2 py-1 text-xs font-black text-center bg-white"
+                          />
+                        </div>
+                      ))}
+                      {exampleExtraItems.map((ex, idx) => (
+                        <div key={`ex-${idx}`} className="flex justify-between items-center gap-2 p-2.5 border border-dashed border-[#1e7a8c]/40 rounded-lg bg-[#f4fbfc]">
+                          <div className="min-w-0">
+                            <b className="text-xs block truncate">{ex.name} (Exemplo)</b>
+                            <small className="text-[10px] text-[#72818a] block">
+                              {Number(ex.length_m).toFixed(2)} × {Number(ex.width_m).toFixed(2)} × {Number(ex.height_m).toFixed(2)} m • {ex.weight_kg} kg
+                            </small>
+                          </div>
+                          <input
+                            type="number"
+                            min={0}
+                            max={500}
+                            value={ex.quantity}
+                            onChange={(e) => {
+                              const val = Math.max(0, parseInt(e.target.value, 10) || 0);
+                              setExampleExtraItems(prev => prev.map((item, i) => i === idx ? { ...item, quantity: val } : item));
+                            }}
+                            className="w-16 border border-slate-300 rounded-md px-2 py-1 text-xs font-black text-center bg-white"
+                          />
+                        </div>
+                      ))}
+                      {products.length === 0 && exampleExtraItems.length === 0 && (
+                        <div className="text-xs text-slate-400 text-center py-4">Nenhum produto cadastrado.</div>
+                      )}
                     </div>
                   </div>
-                  <button onClick={handleCalculatePacking} disabled={calcLoading} className="w-full mt-4 bg-[#1e7a8c] hover:bg-[#176270] disabled:bg-slate-300 text-white font-bold text-xs py-2.5 rounded-lg transition-colors shadow-sm cursor-pointer">
+
+                  {totalOptimizerQty === 0 && (
+                    <div className="mt-3 p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold">
+                      ⚠️ Selecione pelo menos 1 item (quantidade &gt; 0) ou clique em "Usar carga de exemplo".
+                    </div>
+                  )}
+
+                  <button
+                    onClick={handleCalculatePacking}
+                    disabled={calcLoading || totalOptimizerQty === 0}
+                    className="w-full mt-3 bg-[#1e7a8c] hover:bg-[#176270] disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-bold text-xs py-2.5 rounded-lg transition-colors shadow-sm cursor-pointer"
+                  >
                     {calcLoading ? "Calculando com py3dbp..." : "✦ Calcular Melhor Plano Matemático"}
+                  </button>
+
+                  <button
+                    onClick={handleCompareFleet}
+                    disabled={fleetLoading || totalOptimizerQty === 0}
+                    className="w-full mt-2 bg-[#102b3a] hover:bg-[#183d4e] disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-bold text-xs py-2.5 rounded-lg transition-colors shadow-sm cursor-pointer"
+                  >
+                    {fleetLoading ? "Comparando frota em paralelo..." : "⚡ Comparar frota (paralelo)"}
                   </button>
                 </div>
 
@@ -1056,6 +1478,64 @@ export default function App() {
                     <div className={`mt-3 p-2.5 rounded-lg text-xs border ${!calcResult.is_viable ? 'bg-[#fff8f0] text-[#9b641f] border-[#fae2c8]' : 'bg-[#edf7f3] text-[#285f50] border-[#d3ebe3]'}`}>
                       {calcResult.alert_message}
                     </div>
+
+                    {lastBenchmark && (
+                      <div className="mt-3 p-3 rounded-lg bg-slate-900 text-white text-xs flex flex-wrap items-center justify-between gap-2">
+                        <div className="font-bold">
+                          Sequencial {lastBenchmark.sequential_s} s · Paralelo {lastBenchmark.parallel_s} s · Ganho <span className="text-[#55c6b0]">{lastBenchmark.speedup}×</span>
+                        </div>
+                        <div className="text-[10px] text-slate-300">
+                          {lastBenchmark.simulations} simulações · {lastBenchmark.workers} workers · engine: {lastBenchmark.engine}
+                        </div>
+                      </div>
+                    )}
+
+                    {fleetResult?.fleet_simulations && (
+                      <div className="mt-4 border-t border-[#dce5e8] pt-3">
+                        <div className="flex items-center justify-between mb-2">
+                          <h3 className="text-xs font-black text-[#102b3a]">Comparativo Paralelo da Frota</h3>
+                          <span className="text-[11px] bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full font-bold">
+                            Recomendado: {fleetResult.recommended_vehicle}
+                          </span>
+                        </div>
+                        <table className="w-full text-left text-xs border-collapse">
+                          <thead>
+                            <tr className="border-b border-[#dce5e8] text-[#667780] uppercase tracking-wider text-[10px]">
+                              <th className="py-2 px-2">Veículo</th>
+                              <th className="py-2 px-2">Ocupação %</th>
+                              <th className="py-2 px-2">Peso</th>
+                              <th className="py-2 px-2">Volumes Alocados</th>
+                              <th className="py-2 px-2">Viável</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#edf2f3]">
+                            {fleetResult.fleet_simulations.map((v: any) => {
+                              const isRec = v.truck_name === fleetResult.recommended_vehicle;
+                              return (
+                                <tr key={v.truck_name} className={isRec ? 'bg-emerald-50/80 font-semibold' : 'hover:bg-slate-50'}>
+                                  <td className="py-2 px-2 font-bold text-[#102b3a]">
+                                    {v.truck_name}
+                                    {isRec && (
+                                      <span className="ml-2 text-[10px] bg-emerald-600 text-white px-1.5 py-0.5 rounded font-bold">
+                                        Recomendado
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="py-2 px-2">{v.volumetric_efficiency_pct}%</td>
+                                  <td className="py-2 px-2">{v.fitted_weight_kg} / {v.max_payload_kg} kg</td>
+                                  <td className="py-2 px-2">{v.total_items_allocated}</td>
+                                  <td className="py-2 px-2">
+                                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${v.is_viable ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-700'}`}>
+                                      {v.is_viable ? 'Sim' : 'Não'}
+                                    </span>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1071,7 +1551,7 @@ export default function App() {
                   <div className="text-xs text-[#72818a] mt-1">Produtos, clientes e veículos persistidos com isolamento de dados</div>
                 </div>
                 <div className="flex gap-2">
-                  {activeCadTab === 'produtos' && hasRole('COMPRAS', 'LOGISTICA') && (
+                  {activeCadTab === 'produtos' && hasRole('COMPRAS', 'LOGISTICA', 'VENDAS') && (
                     <button onClick={() => setShowProductModal(true)} className="bg-[#1e7a8c] hover:bg-[#176270] text-white font-bold text-xs px-4 py-2.5 rounded-lg shadow-sm cursor-pointer">+ Novo Produto</button>
                   )}
                   {activeCadTab === 'clientes' && hasRole('VENDAS', 'FINANCEIRO') && (
@@ -1291,7 +1771,22 @@ export default function App() {
                             <td className="py-3 px-3 text-[#72818a]">{f.category}</td>
                             <td className="py-3 px-3 font-medium">{f.due_date}</td>
                             <td className="py-3 px-3 font-black text-sm">R$ {f.amount.toLocaleString('pt-BR', {minimumFractionDigits: 2})}</td>
-                            <td className="py-3 px-3"><span className="bg-[#fff1df] text-[#9b641f] px-2.5 py-1 rounded-full text-xs font-bold">{f.status}</span></td>
+                            <td className="py-3 px-3">
+                              {hasRole('FINANCEIRO') ? (
+                                <select
+                                  value={f.status}
+                                  onChange={(e) => handleStatusChange(`/finance/${f.id}/status`, e.target.value)}
+                                  className="border border-[#dce5e8] bg-[#fff1df] text-[#9b641f] px-2 py-1 rounded-lg text-xs font-bold cursor-pointer"
+                                >
+                                  <option value="Pendente">Pendente</option>
+                                  <option value="Pago">Pago</option>
+                                  <option value="Recebido">Recebido</option>
+                                  <option value="Cancelado">Cancelado</option>
+                                </select>
+                              ) : (
+                                <span className="bg-[#fff1df] text-[#9b641f] px-2.5 py-1 rounded-full text-xs font-bold">{f.status}</span>
+                              )}
+                            </td>
                           </tr>
                         ))}
                         {financialEntries.length === 0 && (
@@ -1359,14 +1854,88 @@ export default function App() {
 
           {/* RELATÓRIOS & AUDITORIA */}
           {activePage === 'relatorios' && (
-            <div className="bg-white border border-[#dce5e8] rounded-xl p-6 shadow-sm">
-              <h1 className="text-xl font-black mb-2">Relatórios Gerenciais & Auditoria Imutável</h1>
-              <p className="text-xs text-[#72818a] mb-4">Exportação de visões corporativas, controle de permissões e log de eventos.</p>
-              <div className="grid grid-cols-3 gap-3">
-                <div className="border border-slate-200 p-4 rounded-lg bg-slate-50"><h3 className="font-bold text-xs mb-1">DRE Consolidado</h3><p className="text-[11px] text-slate-500">Alimentado por compras, vendas e folha.</p></div>
-                <div className="border border-slate-200 p-4 rounded-lg bg-slate-50"><h3 className="font-bold text-xs mb-1">Acuracidade de Inventário</h3><p className="text-[11px] text-slate-500">Histórico de divergências e ajustes.</p></div>
-                <div className="border border-slate-200 p-4 rounded-lg bg-slate-50"><h3 className="font-bold text-xs mb-1">Taxa de Ocupação de Frota</h3><p className="text-[11px] text-slate-500">Métricas de cubagem e pesos transportados.</p></div>
+            <div className="space-y-4">
+              <div className="bg-white border border-[#dce5e8] rounded-xl p-6 shadow-sm">
+                <h1 className="text-xl font-black mb-2">Relatórios Gerenciais & Exportação CSV</h1>
+                <p className="text-xs text-[#72818a] mb-4">Exportação autenticada de dados reais do ERP (UTF-8 com separador ponto-e-vírgula para Excel).</p>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {hasRole('LOGISTICA', 'COMPRAS', 'VENDAS') && (
+                    <div className="border border-slate-200 p-4 rounded-lg bg-slate-50 flex flex-col justify-between gap-3">
+                      <div>
+                        <h3 className="font-bold text-xs mb-1 text-[#102b3a]">▣ Relatório de Estoque</h3>
+                        <p className="text-[11px] text-slate-500">Saldos disponíveis, reservados e depósitos.</p>
+                      </div>
+                      <button
+                        onClick={() => handleDownloadReport('/reports/stock.csv', 'estoque.csv')}
+                        className="bg-[#1e7a8c] hover:bg-[#176270] text-white font-bold text-xs py-2 px-3 rounded-lg cursor-pointer"
+                      >
+                        ⬇ Baixar stock.csv
+                      </button>
+                    </div>
+                  )}
+                  {hasRole('FINANCEIRO') && (
+                    <div className="border border-slate-200 p-4 rounded-lg bg-slate-50 flex flex-col justify-between gap-3">
+                      <div>
+                        <h3 className="font-bold text-xs mb-1 text-[#102b3a]">💰 Relatório Financeiro</h3>
+                        <p className="text-[11px] text-slate-500">Títulos AP/AR, categorias e status.</p>
+                      </div>
+                      <button
+                        onClick={() => handleDownloadReport('/reports/finance.csv', 'financeiro.csv')}
+                        className="bg-[#1e7a8c] hover:bg-[#176270] text-white font-bold text-xs py-2 px-3 rounded-lg cursor-pointer"
+                      >
+                        ⬇ Baixar finance.csv
+                      </button>
+                    </div>
+                  )}
+                  {hasRole('VENDAS', 'FINANCEIRO') && (
+                    <div className="border border-slate-200 p-4 rounded-lg bg-slate-50 flex flex-col justify-between gap-3">
+                      <div>
+                        <h3 className="font-bold text-xs mb-1 text-[#102b3a]">◈ Relatório de Vendas</h3>
+                        <p className="text-[11px] text-slate-500">Pedidos comerciais, clientes e valores.</p>
+                      </div>
+                      <button
+                        onClick={() => handleDownloadReport('/reports/sales.csv', 'vendas.csv')}
+                        className="bg-[#1e7a8c] hover:bg-[#176270] text-white font-bold text-xs py-2 px-3 rounded-lg cursor-pointer"
+                      >
+                        ⬇ Baixar sales.csv
+                      </button>
+                    </div>
+                  )}
+                  {hasRole('LOGISTICA') && (
+                    <div className="border border-slate-200 p-4 rounded-lg bg-slate-50 flex flex-col justify-between gap-3">
+                      <div>
+                        <h3 className="font-bold text-xs mb-1 text-[#102b3a]">🚚 Ocupação de Frota 3D</h3>
+                        <p className="text-[11px] text-slate-500">Cubagem e peso por veículo da frota.</p>
+                      </div>
+                      <button
+                        onClick={() => handleDownloadReport('/reports/fleet.csv', 'frota.csv')}
+                        className="bg-[#1e7a8c] hover:bg-[#176270] text-white font-bold text-xs py-2 px-3 rounded-lg cursor-pointer"
+                      >
+                        ⬇ Baixar fleet.csv
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
+
+              {lastBenchmark && (
+                <div className="bg-white border border-[#dce5e8] rounded-xl p-5 shadow-sm">
+                  <div className="flex items-center justify-between mb-2">
+                    <h2 className="text-sm font-black text-[#102b3a]">⚡ Último Benchmark de Paralelismo (Otimizador 3D)</h2>
+                    <span className="text-[11px] bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-full font-bold">
+                      Engine: {lastBenchmark.engine}
+                    </span>
+                  </div>
+                  <div className="p-3 rounded-lg bg-slate-900 text-white text-xs flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-bold">
+                      Sequencial {lastBenchmark.sequential_s} s · Paralelo {lastBenchmark.parallel_s} s · Ganho <span className="text-[#55c6b0]">{lastBenchmark.speedup}×</span>
+                    </div>
+                    <div className="text-[10px] text-slate-300">
+                      {lastBenchmark.simulations} simulações · {lastBenchmark.workers} workers · {lastBenchmark.cpu_count} CPUs
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1675,7 +2244,11 @@ export default function App() {
             <h3 className="font-black text-base mb-3 text-[#102b3a]">Registrar Movimentação de Estoque</h3>
             <form onSubmit={(e) => { 
               e.preventDefault(); 
-              handleGenericSubmit(`${API_BASE}/stock/movements`, newStockMov, () => {
+              const payload = {
+                ...newStockMov,
+                destination_warehouse: newStockMov.movement_type === 'Transferência' ? newStockMov.destination_warehouse : undefined
+              };
+              handleGenericSubmit(`${API_BASE}/stock/movements`, payload, () => {
                 setShowStockModal(false);
               }, "Movimentação de estoque gravada com recálculo de saldo!"); 
             }} className="space-y-3 text-xs">
@@ -1687,10 +2260,22 @@ export default function App() {
                   </select>
                 </div>
                 <div>
-                  <label className="block font-bold mb-1">Depósito *</label>
-                  <input value={newStockMov.warehouse_name} onChange={e => setNewStockMov({...newStockMov, warehouse_name: e.target.value})} className="border border-slate-300 p-2 rounded w-full font-bold" />
+                  <label className="block font-bold mb-1">Depósito {newStockMov.movement_type === 'Transferência' ? 'Origem *' : '*'}</label>
+                  <input required value={newStockMov.warehouse_name} onChange={e => setNewStockMov({...newStockMov, warehouse_name: e.target.value})} className="border border-slate-300 p-2 rounded w-full font-bold" />
                 </div>
               </div>
+              {newStockMov.movement_type === 'Transferência' && (
+                <div>
+                  <label className="block font-bold mb-1">Depósito destino *</label>
+                  <input
+                    required
+                    placeholder="Ex: CD Recife"
+                    value={newStockMov.destination_warehouse}
+                    onChange={e => setNewStockMov({...newStockMov, destination_warehouse: e.target.value})}
+                    className="border border-slate-300 p-2 rounded w-full font-bold"
+                  />
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="block font-bold mb-1">SKU do Produto *</label>
@@ -1702,8 +2287,20 @@ export default function App() {
                 </div>
               </div>
               <div>
-                <label className="block font-bold mb-1">Quantidade de Itens *</label>
-                <input type="number" required min="1" value={newStockMov.quantity} onChange={e => setNewStockMov({...newStockMov, quantity: parseInt(e.target.value) || 1})} className="border border-slate-300 p-2 rounded w-full font-black text-sm" />
+                <label className="block font-bold mb-1">
+                  Quantidade de Itens * {newStockMov.movement_type === 'Ajuste' ? '(aceita negativo, ex: -3)' : '(> 0)'}
+                </label>
+                <input
+                  type="number"
+                  required
+                  min={newStockMov.movement_type === 'Ajuste' ? undefined : 1}
+                  value={newStockMov.quantity}
+                  onChange={e => {
+                    const parsed = parseInt(e.target.value, 10);
+                    setNewStockMov({...newStockMov, quantity: isNaN(parsed) ? 0 : parsed});
+                  }}
+                  className="border border-slate-300 p-2 rounded w-full font-black text-sm"
+                />
               </div>
               <div>
                 <label className="block font-bold mb-1">Motivo / Justificativa *</label>
@@ -1948,9 +2545,16 @@ export default function App() {
           <div className="flex-1 p-3.5 overflow-y-auto space-y-2.5 text-xs bg-slate-50">
             {aiMessages.map((m, idx) => (
               <div key={idx} className={`p-2.5 rounded-xl ${m.sender === 'user' ? 'bg-[#1e7a8c] text-white ml-8 rounded-br-none shadow-sm' : 'bg-white border border-slate-200 text-slate-800 mr-8 rounded-bl-none shadow-sm'}`}>
-                <b className={`text-[10px] block mb-1 ${m.sender === 'user' ? 'text-teal-100' : 'text-slate-500'}`}>
-                  {m.sender === 'user' ? 'Você' : 'Assistente IA'}
-                </b>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <b className={`text-[10px] ${m.sender === 'user' ? 'text-teal-100' : 'text-slate-500'}`}>
+                    {m.sender === 'user' ? 'Você' : 'Assistente IA'}
+                  </b>
+                  {m.sender === 'agent' && m.engine && (
+                    <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full ${m.engine === 'gemini' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'}`}>
+                      {m.engine === 'gemini' ? 'Gemini' : 'Regras'}
+                    </span>
+                  )}
+                </div>
                 <p className="whitespace-pre-line leading-relaxed">{m.text}</p>
               </div>
             ))}
