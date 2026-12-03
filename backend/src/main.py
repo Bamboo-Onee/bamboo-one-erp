@@ -26,38 +26,33 @@ from src.modules.producao_expedicao.presentation.routes.deliveries_routes import
 from src.modules.financeiro.presentation.routes.finance_routes import router as finance_router
 from src.modules.rh.presentation.routes.rh_routes import router as rh_router
 from src.modules.ai_agent.presentation.routes.ai_routes import router as ai_router
+from src.modules.reports.presentation.routes.reports_routes import router as reports_router
 
 
 async def seed_initial_data() -> None:
     """Centraliza o seed inicial de usuários e dados demonstrativos fora das rotas GET."""
     async with async_session_factory() as session:
-        # 1. Usuários padrão
-        stmt = select(src.core.models.UserORM).where(src.core.models.UserORM.email == "admin@bamboo.com")
-        result = await session.execute(stmt)
-        if not result.scalar_one_or_none():
-            session.add_all([
-                src.core.models.UserORM(
-                    name="Administrador Master",
-                    email="admin@bamboo.com",
-                    password_hash=hash_password("admin123"),
-                    role="ADMIN",
-                    is_active=True
-                ),
-                src.core.models.UserORM(
-                    name="Operador Logístico",
-                    email="logistica@bamboo.com",
-                    password_hash=hash_password("logistica123"),
-                    role="LOGISTICA",
-                    is_active=True
-                ),
-                src.core.models.UserORM(
-                    name="Representante Comercial",
-                    email="vendas@bamboo.com",
-                    password_hash=hash_password("vendas123"),
-                    role="VENDAS",
-                    is_active=True
-                ),
-            ])
+        # 1. Usuários padrão (verifica cada e-mail individualmente para suportar bancos existentes)
+        default_users = [
+            ("Administrador Master", "admin@bamboo.com", "admin123", "ADMIN"),
+            ("Operador Logístico", "logistica@bamboo.com", "logistica123", "LOGISTICA"),
+            ("Representante Comercial", "vendas@bamboo.com", "vendas123", "VENDAS"),
+            ("Analista de Compras", "compras@bamboo.com", "compras123", "COMPRAS"),
+            ("Analista Financeiro", "financeiro@bamboo.com", "financeiro123", "FINANCEIRO"),
+        ]
+        for name, email, raw_pwd, role in default_users:
+            stmt = select(src.core.models.UserORM).where(src.core.models.UserORM.email == email)
+            result = await session.execute(stmt)
+            if not result.scalar_one_or_none():
+                session.add(
+                    src.core.models.UserORM(
+                        name=name,
+                        email=email,
+                        password_hash=hash_password(raw_pwd),
+                        role=role,
+                        is_active=True,
+                    )
+                )
 
         # 2. Saldos iniciais de estoque
         res_stock = await session.execute(select(src.core.models.StockBalanceORM).limit(1))
@@ -174,6 +169,7 @@ app.include_router(deliveries_router)
 app.include_router(finance_router)
 app.include_router(rh_router)
 app.include_router(ai_router)
+app.include_router(reports_router)
 
 
 @app.get("/", tags=["Health"], status_code=status.HTTP_200_OK)
