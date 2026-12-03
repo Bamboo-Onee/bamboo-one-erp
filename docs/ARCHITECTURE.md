@@ -113,7 +113,33 @@ C4Container
 | **Produção & Expedição** | `producao_expedicao` | Despacho de cargas, vinculação de motoristas/frotas e acompanhamento de rotas de entrega. |
 | **Financeiro** | `financeiro` | Fluxo de caixa corporativo, controle de contas a pagar (despesas) e contas a receber (receitas de vendas). |
 | **Recursos Humanos** | `rh` | Quadro de colaboradores, departamentos, faixas salariais e registros de admissão. |
-| **Agente de IA** | `ai_agent` | Assistente inteligente corporativo conectado aos dados do ERP via arquitetura de Tool Calling. |
+| **Agente de IA** | `ai_agent` | Assistente inteligente corporativo com Gemini (`google-genai`, Tool Calling assíncrono) e fallback determinístico por regras, respeitando RBAC. |
+
+---
+
+## 5. Módulo de IA (`ai_agent`) — Gemini, Ferramentas e Fallback
+
+O módulo `backend/src/modules/ai_agent/` implementa um agente corporativo com **Tool Calling** desacoplado em camadas:
+
+1. **Ferramentas (`application/tools/agent_tools.py`)**: funções assíncronas expostas ao modelo de linguagem:
+   - `calcular_carga_3d(veiculo, itens)` → aciona `PackingService.calculate_packing_async` (`toco`, `truck`, `carreta`).
+   - `comparar_frota(itens)` → aciona `PackingService.calculate_fleet_parallel_async`.
+   - `consultar_estoque(sku)` → consulta `StockBalanceORM` em tempo real.
+   - `resumo_financeiro(user_role)` → agrega Contas a Pagar/Receber com bloqueio explícito para perfis diferentes de `ADMIN` e `FINANCEIRO`.
+   - `listar_vendas(limite)` → lê `SalesOrderORM`.
+2. **Cliente Gemini (`infrastructure/clients/gemini_client.py`)**: utiliza o SDK `google-genai` (`GEMINI_MODEL=gemini-2.5-flash`) enviando o prompt e as declarações de funções (`FunctionDeclaration`), executa a ferramenta solicitada respeitando o `role` do usuário autenticado e devolve o resultado ao modelo para síntese final em português.
+3. **Fallback Determinístico (`presentation/routes/ai_routes.py`)**: se `GEMINI_API_KEY` estiver vazia ou ocorrer qualquer falha na API externa, a rota `POST /api/v1/ai/chat` aciona `_fallback_rules_chat` (regras por palavras-chave com suporte a cubagem e verificação RBAC financeira) e sinaliza `"engine": "regras"` na resposta (versus `"engine": "gemini"`).
+
+---
+
+## 6. Integração Fábrica de Software × Tópicos Avançados
+
+O Bamboo One ERP une duas frentes acadêmicas e de engenharia em um único produto coeso:
+
+- **Fábrica de Software (Core ERP & Regras de Negócio):** Monolito Modular em Clean Architecture com 11 bounded contexts integrados transacionalmente — vendas reservam estoque e geram contas a receber, compras geram contas a pagar e dão entrada no WMS ao serem recebidas, RBAC protege rotas e interface para 5 perfis, e relatórios CSV consolidam a operação.
+- **Tópicos Avançados (Otimização Paralela & IA Generativa):**
+  - **Paralelismo Multi-Processo + Aceleração Vetorial:** como a cubagem `py3dbp` é sequencial por veículo, `PackingService` utiliza `ProcessPoolExecutor` para simular toda a frota em paralelo e um pré-filtro vetorial (`accelerator.py`) com `NumPy` na CPU (ou `CuPy`/CUDA quando disponível), medido pelo endpoint `/api/v1/logistics/benchmark`.
+  - **Agente de IA com Tool Calling:** o módulo `ai_agent` conecta linguagem natural (Google Gemini) diretamente aos serviços de domínio e ao banco assíncrono do ERP, com degradação graciosa para motor de regras sem interromper a operação.
 
 ---
 

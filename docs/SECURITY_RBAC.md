@@ -40,16 +40,25 @@ A segurança do **Bamboo One** é estruturada seguindo as melhores práticas rec
 | **Importações de Containers** | ✅ Total | ✅ Total | ❌ Negado | ✅ Total | 👁️ Custos Aduana |
 | **Fluxo Financeiro & Contas** | ✅ Total | ❌ Negado | ❌ Negado | ❌ Negado | ✅ Total |
 | **Recursos Humanos & Colaboradores** | ✅ Total | ❌ Negado | ❌ Negado | ❌ Negado | ❌ Negado |
-| **Gestão de Usuários e Permissões** | ✅ Total | ❌ Negado | ❌ Negado | ❌ Negado | ❌ Negado |
+| **Gestão de Usuários (`POST /auth/register`, `GET /auth/users`)** | ✅ Total | ❌ Negado | ❌ Negado | ❌ Negado | ❌ Negado |
+| **Relatórios CSV (`/reports/stock.csv`)** | ✅ Total | ✅ Exportar | ✅ Exportar | ✅ Exportar | ❌ Negado |
+| **Relatórios CSV (`/reports/finance.csv`)** | ✅ Total | ❌ Negado | ❌ Negado | ❌ Negado | ✅ Exportar |
+| **Relatórios CSV (`/reports/sales.csv`)** | ✅ Total | ❌ Negado | ✅ Exportar | ❌ Negado | ✅ Exportar |
+| **Relatórios CSV (`/reports/fleet.csv`)** | ✅ Total | ✅ Exportar | ❌ Negado | ❌ Negado | ❌ Negado |
+| **Assistente IA (`POST /ai/chat`)** | ✅ Total | ✅ Ferramentas | ✅ Sem Fin. | ✅ Sem Fin. | ✅ Com Fin. |
+
+> **Nota de Segurança (`POST /api/v1/auth/register`):** O cadastro de novos usuários é restrito exclusivamente ao perfil `ADMIN`. Requisições sem token retornam `401 Unauthorized` e requisições com perfis não-administrativos retornam `403 Forbidden`.
 
 ---
 
 ## 4. Contas Padrão de Demonstração (Seed)
 
-Para homologação e testes imediatos, o sistema já é inicializado com três contas corporativas pré-configuradas:
+Em ambiente de desenvolvimento (`ENVIRONMENT=development`), o sistema inicializa individualmente cinco contas corporativas pré-configuradas (uma para cada perfil):
 
 | Papel | E-mail | Senha Padrão | Escopo de Demonstração |
 | :--- | :--- | :--- | :--- |
-| 🛡️ **Administrador** | `admin@bamboo.com` | `admin123` | Acesso irrestrito a todos os 11 módulos e ações administrativas. |
-| 🚚 **Logística** | `logistica@bamboo.com` | `logistica123` | Focado em Frotas, 3D Bin Packing, Estoque e Expedição. |
-| 💼 **Vendas** | `vendas@bamboo.com` | `vendas123` | Focado em CRM Comercial, Catálogo de Produtos e Clientes. |
+| 🛡️ **Administrador** | `admin@bamboo.com` | `admin123` | Acesso irrestrito a todos os 11 módulos, RH, usuários e exclusões. |
+| 🚚 **Logística** | `logistica@bamboo.com` | `logistica123` | Focado em Frotas, Cubagem 3D, Benchmark, Estoque, Importações e Expedição. |
+| 💼 **Vendas** | `vendas@bamboo.com` | `vendas123` | Focado em CRM Comercial, Catálogo de Produtos, Clientes e Relatórios de Vendas. |
+| 🛒 **Compras** | `compras@bamboo.com` | `compras123` | Focado em Pedidos de Compra, Importações, Produtos e Estoque. |
+| 💰 **Financeiro** | `financeiro@bamboo.com` | `financeiro123` | Focado em Contas a Pagar/Receber, Resumo Financeiro e Relatórios. |
