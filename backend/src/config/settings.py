@@ -61,6 +61,7 @@ class Settings(BaseSettings):
     # Chaves de API para IA (Tool Calling)
     OPENAI_API_KEY: str = ""
     GEMINI_API_KEY: str = ""
+    GEMINI_MODEL: str = "gemini-2.5-flash"
 
 
 # Instância global singleton das configurações
