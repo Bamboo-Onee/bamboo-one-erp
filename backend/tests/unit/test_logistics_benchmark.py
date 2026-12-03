@@ -1,5 +1,6 @@
 """Testes unitários e de API para o benchmark de paralelismo (T2) e pré-filtro vetorial (T4)."""
 
+import os
 import pytest
 from httpx import ASGITransport, AsyncClient
 
@@ -56,12 +57,13 @@ async def test_benchmark_endpoint_returns_metrics_200():
 
     assert res.status_code == 200
     data = res.json()
-    expected_keys = {"sequential_s", "parallel_s", "speedup", "workers", "cpu_count", "simulations", "engine"}
+    expected_keys = {"sequential_s", "parallel_s", "speedup", "workers", "cpu_count", "simulations", "engine", "warmup"}
     assert expected_keys.issubset(data.keys())
     assert data["speedup"] > 0
     assert data["simulations"] == 3 * repeticoes
     assert data["engine"] == BACKEND
     assert data["engine"] == "cpu"
+    assert data["warmup"] is True
 
 
 @pytest.mark.asyncio
@@ -98,3 +100,35 @@ async def test_benchmark_endpoint_blocks_vendas_role_403():
         )
 
     assert res.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_benchmark_endpoint_parallel_faster_than_sequential_after_warmup():
+    """[PASSA 200] Chama /benchmark 2x seguidas e valida que na 2a chamada parallel_s < sequential_s."""
+    if (os.cpu_count() or 1) < 2:
+        pytest.skip("Requer >= 2 núcleos de CPU para validar paralelismo multi-core.")
+
+    await init_db()
+    await seed_initial_data()
+
+    logistica_headers = _token_headers("logistica@bamboo.com", "LOGISTICA")
+    payload = {
+        "repeticoes": 5,
+        "items": [
+            {"name": "Caixa Master A", "quantity": 24, "length_m": 1.2, "width_m": 0.8, "height_m": 0.7, "weight_kg": 185.0},
+            {"name": "Pallet B", "quantity": 8, "length_m": 1.0, "width_m": 1.0, "height_m": 1.45, "weight_kg": 410.0},
+            {"name": "Volume Frágil", "quantity": 12, "length_m": 0.7, "width_m": 0.55, "height_m": 0.6, "weight_kg": 76.0},
+        ],
+    }
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        res1 = await client.post("/api/v1/logistics/benchmark", headers=logistica_headers, json=payload)
+        res2 = await client.post("/api/v1/logistics/benchmark", headers=logistica_headers, json=payload)
+
+    assert res1.status_code == 200
+    assert res2.status_code == 200
+    data2 = res2.json()
+    assert data2["warmup"] is True
+    assert data2["simulations"] == 15
+    assert data2["parallel_s"] < data2["sequential_s"]

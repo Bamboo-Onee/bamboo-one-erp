@@ -46,7 +46,7 @@ def _default_benchmark_items() -> List[CargoItemInput]:
 
 class BenchmarkRequest(BaseModel):
     items: List[CargoItemInput] = Field(default_factory=_default_benchmark_items, min_length=1, max_length=50)
-    repeticoes: int = Field(default=2, ge=1, le=10)
+    repeticoes: int = Field(default=5, ge=1, le=10)
 
 
 @router.post("/pack-simulation", status_code=status.HTTP_200_OK)
@@ -97,17 +97,22 @@ async def benchmark_parallelism(
         for v in fleet
     ]
 
+    pool = PackingService.get_process_pool()
+    workers = getattr(pool, "_max_workers", min(os.cpu_count() or 2, 4))
+    await asyncio.gather(*(PackingService.calculate_packing_async(*a) for a in tasks_args[:workers]))
+
+    def _run_sequential() -> None:
+        for args in tasks_args:
+            PackingService.calculate_packing(*args)
+
     seq_start = time.perf_counter()
-    for args in tasks_args:
-        PackingService.calculate_packing(*args)
+    await asyncio.to_thread(_run_sequential)
     seq_elapsed = max(time.perf_counter() - seq_start, 1e-6)
 
     par_start = time.perf_counter()
     await asyncio.gather(*(PackingService.calculate_packing_async(*args) for args in tasks_args))
     par_elapsed = max(time.perf_counter() - par_start, 1e-6)
 
-    pool = PackingService.get_process_pool()
-    workers = getattr(pool, "_max_workers", min(os.cpu_count() or 2, 4))
     speedup = max(round(seq_elapsed / par_elapsed, 4), 0.0001)
 
     return {
@@ -118,4 +123,5 @@ async def benchmark_parallelism(
         "cpu_count": os.cpu_count() or 1,
         "simulations": len(tasks_args),
         "engine": BACKEND,
+        "warmup": True,
     }
