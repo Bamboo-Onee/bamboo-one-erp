@@ -16,9 +16,16 @@ from concurrent.futures.process import BrokenProcessPool
 from typing import List, Dict, Any, Optional
 from py3dbp import Packer, Bin, Item
 
+from src.modules.logistics.domain.services.accelerator import pre_filtro_frota
+
 
 class PackingService:
     _process_pool: Optional[ProcessPoolExecutor] = None
+    DEFAULT_FLEET_VEHICLES: List[Dict[str, Any]] = [
+        {"truck_name": "Toco Urbano", "truck_length": 6.2, "truck_width": 2.4, "truck_height": 2.45, "truck_max_weight_kg": 8500.0},
+        {"truck_name": "Truck Baú", "truck_length": 8.2, "truck_width": 2.45, "truck_height": 2.6, "truck_max_weight_kg": 14000.0},
+        {"truck_name": "Carreta LS", "truck_length": 13.5, "truck_width": 2.48, "truck_height": 2.75, "truck_max_weight_kg": 28000.0},
+    ]
 
     @classmethod
     def init_process_pool(cls, max_workers: Optional[int] = None) -> ProcessPoolExecutor:
@@ -188,6 +195,31 @@ class PackingService:
                 items_data
             )
 
+    @staticmethod
+    def _build_prefiltered_inviable_plan(
+        vehicle: Dict[str, Any],
+        total_items_count: int,
+    ) -> Dict[str, Any]:
+        """Monta resultado inviável para veículos descartados no pré-filtro vetorial."""
+        max_weight = float(vehicle["truck_max_weight_kg"])
+        return {
+            "truck_name": vehicle["truck_name"],
+            "status": "Inviável",
+            "is_viable": False,
+            "volumetric_efficiency_pct": 0.0,
+            "weight_efficiency_pct": 0.0,
+            "fitted_weight_kg": 0.0,
+            "max_payload_kg": max_weight,
+            "total_items_allocated": f"0/{total_items_count}",
+            "unfitted_items_count": total_items_count,
+            "unfitted_items": [],
+            "alert_message": (
+                f"Descartado no pré-filtro: carga excede capacidade volumétrica "
+                f"ou limite de {max_weight} kg."
+            ),
+            "allocated_boxes": [],
+        }
+
     @classmethod
     async def calculate_fleet_parallel_async(
         cls,
@@ -196,13 +228,12 @@ class PackingService:
     ) -> Dict[str, Any]:
         """Executa simulação de empacotamento 3D em paralelo real multi-core para todos os veículos da frota."""
         if fleet_vehicles is None:
-            fleet_vehicles = [
-                {"truck_name": "Toco Urbano", "truck_length": 6.2, "truck_width": 2.4, "truck_height": 2.45, "truck_max_weight_kg": 8500.0},
-                {"truck_name": "Truck Baú", "truck_length": 8.2, "truck_width": 2.45, "truck_height": 2.6, "truck_max_weight_kg": 14000.0},
-                {"truck_name": "Carreta LS", "truck_length": 13.5, "truck_width": 2.48, "truck_height": 2.75, "truck_max_weight_kg": 28000.0},
-            ]
+            fleet_vehicles = list(cls.DEFAULT_FLEET_VEHICLES)
 
-        results = await asyncio.gather(
+        eligible_vehicles = pre_filtro_frota(items_data, fleet_vehicles)
+        eligible_ids = {id(v) for v in eligible_vehicles}
+
+        packed_results = await asyncio.gather(
             *(
                 cls.calculate_packing_async(
                     v["truck_name"],
@@ -212,9 +243,18 @@ class PackingService:
                     v["truck_max_weight_kg"],
                     items_data
                 )
-                for v in fleet_vehicles
+                for v in eligible_vehicles
             )
         )
+        packed_by_id = {id(v): res for v, res in zip(eligible_vehicles, packed_results)}
+
+        total_items_count = sum(int(it.get("quantity", 1)) for it in items_data)
+        results = [
+            packed_by_id[id(v)]
+            if id(v) in eligible_ids
+            else cls._build_prefiltered_inviable_plan(v, total_items_count)
+            for v in fleet_vehicles
+        ]
 
         viable_plans = [r for r in results if r.get("is_viable")]
         if viable_plans:
